@@ -26,6 +26,7 @@ dependencies = [
   "fastmcp>=4.2",
   "httpx>=0.28",
   "pydantic>=2.12",
+  "pydantic-settings>=2.12",
   "typer>=0.20",
 ]
 
