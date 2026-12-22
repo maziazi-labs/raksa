@@ -49,10 +49,13 @@ milestone is closed, so that one milestone becomes one version. That merge creat
 the tag, the GitHub release and the versioned image. GitHub does not start CI on the
 Release PR, because a bot opened it.
 
-**1.0.0 is a decision, not a side effect.** To release it, add `"release-as": "1.0.0"`
-to the `"."` package in `release-please-config.json`, merge that as
-`chore: release 1.0.0`, then merge the Release PR. Remove the line right after, or
-every later release is 1.0.0 again.
+**1.0.0 is a decision, not a side effect.** No commit type leads to it while the project
+is on 0.x. To release it, merge a pull request titled `chore: release 1.0.0` whose body
+ends with this line, then merge the Release PR:
+
+```text
+Release-As: 1.0.0
+```
 
 ## Files that stay out of git
 
