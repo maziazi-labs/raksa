@@ -10,15 +10,16 @@
 # ---------------------------------------------------------------------------
 # Every .md file is ignored unless it is named here. Specs, plans, drafts,
 # review notes and agent scratch files stay local. To publish a new document,
-# add a line for it in the same pull request.
+# add a line for it in the same pull request. The root keeps only the README;
+# everything else goes to docs/.
 *.md
 *.mdx
 !/README.md
-!/CHANGELOG.md
-!/CONTRIBUTING.md
-!/SECURITY.md
-!/AGENTS.md
-!/CLAUDE.md
+!/docs/AGENTS.md
+!/docs/CHANGELOG.md
+!/docs/CLAUDE.md
+!/docs/CONTRIBUTING.md
+!/docs/SECURITY.md
 !/fixtures/README.md
 !/.github/**/*.md
 !/docs/public/**/*.md
@@ -128,7 +129,7 @@ pnpm-debug.log*
 *.tfvars
 
 # ---------------------------------------------------------------------------
-# Local AI tooling (AGENTS.md and CLAUDE.md at the root are tracked)
+# Local AI tooling (docs/AGENTS.md and docs/CLAUDE.md are tracked)
 # ---------------------------------------------------------------------------
 .claude/
 .cursor/
