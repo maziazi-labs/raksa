@@ -1,0 +1,185 @@
+# Raksa .gitignore
+#
+# Deliberately broad, and in place from the first commit. Raksa handles
+# provider API keys, untrusted source code and exploit transcripts, so the
+# default is "not tracked" for anything that is not needed to build or run it.
+# CI fails if a tracked file matches this list (see the `hygiene` job).
+
+# ---------------------------------------------------------------------------
+# Markdown: allowlist
+# ---------------------------------------------------------------------------
+# Every .md file is ignored unless it is named here. Specs, plans, drafts,
+# review notes and agent scratch files stay local. To publish a new document,
+# add a line for it in the same pull request.
+*.md
+*.mdx
+!/README.md
+!/CHANGELOG.md
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/AGENTS.md
+!/CLAUDE.md
+!/fixtures/README.md
+!/.github/**/*.md
+!/docs/public/**/*.md
+
+# Working documents in other formats
+*.docx
+*.pptx
+*.xlsx
+*.pdf
+
+# ---------------------------------------------------------------------------
+# Secrets and credentials
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+id_rsa*
+id_ecdsa*
+id_ed25519*
+secrets.*
+*secrets.json
+credentials.*
+*credentials.json
+service-account*.json
+gha-creds-*.json
+.netrc
+.npmrc
+.pypirc
+.aws/
+.gcloud/
+.azure/
+.kube/
+.docker/
+
+# ---------------------------------------------------------------------------
+# Raksa runtime state
+# ---------------------------------------------------------------------------
+# Ledgers, reports and transcripts can contain untrusted code and exploit
+# payloads from a scan. They never belong in git.
+.raksa/
+raksa-report*
+*.sarif
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------------
+# Node / web
+# ---------------------------------------------------------------------------
+node_modules/
+.pnpm-store/
+.vite/
+.eslintcache
+*.tsbuildinfo
+coverage/
+playwright-report/
+test-results/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------------------------------------------------------------------------
+# Provider and deploy state
+# ---------------------------------------------------------------------------
+.vercel/
+.netlify/
+.wrangler/
+.fly/
+.railway/
+.e2b/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# ---------------------------------------------------------------------------
+# Local AI tooling (AGENTS.md and CLAUDE.md at the root are tracked)
+# ---------------------------------------------------------------------------
+.claude/
+.cursor/
+.codex/
+.gemini/
+.antigravity/
+.zcode/
+.orca/
+.superpowers/
+.aider*
+.continue/
+.windsurf/
+.playwright-mcp/
+CLAUDE.local.md
+AGENTS.local.md
+
+# ---------------------------------------------------------------------------
+# Editors and operating systems
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+.zed/
+.fleet/
+*.iml
+*.swp
+*.swo
+*~
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# ---------------------------------------------------------------------------
+# Logs, temporary files, archives, recordings
+# ---------------------------------------------------------------------------
+*.log
+logs/
+tmp/
+temp/
+.cache/
+*.tmp
+*.bak
+*.old
+*.orig
+*.rej
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.dmg
+*.mp4
+*.mov
+*.webm
