@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore",
         populate_by_name=True,
     )
@@ -64,12 +65,13 @@ class Settings(BaseSettings):
     )
     workspace_root: Path = Field(default=Path("."), validation_alias="RAKSA_WORKSPACE_ROOT")
 
-    @field_serializer("llm_api_key", "e2b_api_key")
+    @field_serializer("llm_api_key", "e2b_api_key", when_used="json")
     def _mask_secret(self, value: SecretStr) -> str:
-        """Keep the key out of every dump.
+        """Keep the key out of every serialised settings object.
 
         A serialised settings object reaches logs, reports and API responses.
-        The real value stays available through `settings.llm_api_key.get_secret_value()`.
+        The python-mode dump keeps the `SecretStr` itself, so the value stays
+        available through `settings.llm_api_key.get_secret_value()`.
         """
         return REDACTED if value.get_secret_value() else ""
 

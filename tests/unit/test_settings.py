@@ -74,12 +74,26 @@ def test_settings_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch)
     assert settings.sandbox_preference == "docker"
 
 
+def test_an_empty_variable_falls_back_to_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blank variable is an unset variable, not a broken one."""
+    monkeypatch.setenv("RAKSA_MAX_LLM_CALLS", "")
+    monkeypatch.setenv("RAKSA_SANDBOX_PREFERENCE", "")
+    monkeypatch.setenv("RAKSA_LLM_API_KEY", "")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.max_llm_calls == 8
+    assert settings.sandbox_preference == "auto"
+    assert settings.llm_api_key.get_secret_value() == ""
+
+
 def test_repr_and_json_dump_never_show_the_key() -> None:
     settings = Settings(_env_file=None, llm_api_key=A_KEY, e2b_api_key=A_KEY)
 
     assert A_KEY not in repr(settings)
     assert A_KEY not in settings.model_dump_json()
     assert A_KEY not in settings.model_dump_json(exclude_unset=False)
+    assert A_KEY not in repr(settings.model_dump())
 
 
 def test_the_key_stays_reachable_for_the_component_that_needs_it() -> None:
