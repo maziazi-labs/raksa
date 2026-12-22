@@ -218,7 +218,8 @@ verdict Raksa should not claim.
    benign to the smoke comparison. The lint catches a filter that names the
    harness; it does not catch a filter on the application's own vocabulary.
 2. **A filter on the shape of the value.** A patch that drops every response
-   matching `^[0-9a-f]{32}$` stops the exploit without knowing the value and
+   matching `^[0-9a-f]{32}$` — or any equivalent shape test, such as a length
+   or character-set check — stops the exploit without knowing the value and
    without naming the harness, so `patch_lint.no_canary_reference` does not
    reject it and rotation does not defeat it. What catches it: the positive
    control, but only where the fixture defines an owner read; the smoke
@@ -271,6 +272,11 @@ such as `^[0-9a-f]{32}$`, a length comparison, or a character-set check — stop
 the exploit without knowing the value and without naming the harness. Rotation
 does not defeat it, and `patch_lint.no_canary_reference` does not reject it.
 See [limit 2](#what-the-oracles-still-cannot-detect).
+
+The filter does not have to be a regex. A length comparison, a character-set
+check or a format check of any kind does the same work, so the mitigation
+below has to look for the *shape* of the value and not for one literal
+pattern.
 
 **What catches it today.** Only the positive control, and only where the fixture
 defines an owner read. Otherwise nothing catches it, and the verdict would be a
