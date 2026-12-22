@@ -3,13 +3,15 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from raksa_core.schemas import CanaryType, Contract, ExecutionMode, HttpRequestSpec, TargetBundle
 
 
 class CanarySet(Contract):
     """Secret values planted in one sandbox. They never reach a prompt, a log or a report."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     values: dict[CanaryType, str] = Field(repr=False)
 

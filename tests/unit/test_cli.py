@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 from typer.testing import CliRunner
 
@@ -36,8 +34,10 @@ def test_version() -> None:
     assert result.stdout.strip() == __version__
 
 
-@pytest.mark.parametrize("command", ["check", "gate"])
-def test_unimplemented_checks_never_report_success(command: str, tmp_path: Path) -> None:
-    result = runner.invoke(app, [command, str(tmp_path)])
+@pytest.mark.parametrize(
+    "args", [["check", "."], ["gate", "."], ["gate", "--fail-open", "."], ["mcp"]]
+)
+def test_unimplemented_commands_never_report_success(args: list[str]) -> None:
+    result = runner.invoke(app, args)
     assert result.exit_code == 2
     assert "nothing was checked" in result.stderr

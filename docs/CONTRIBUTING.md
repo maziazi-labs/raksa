@@ -26,7 +26,7 @@ npm --prefix web test && npm --prefix web run build
 ```
 
 `tests/sandbox` needs Docker: `uv run pytest tests/sandbox`. `tests/e2e_eval` calls
-paid services: `uv run pytest tests/e2e_eval -m live`.
+paid services: `uv run pytest tests/e2e_eval -m live`. Both suites are still empty.
 
 ## Commits and releases
 
@@ -46,8 +46,9 @@ paid services: `uv run pytest tests/e2e_eval -m live`.
 
 release-please keeps one Release PR open. Merge it when every issue in the current
 milestone is closed, so that one milestone becomes one version. That merge creates
-the tag, the GitHub release and the versioned image. GitHub does not start CI on the
-Release PR, because a bot opened it.
+the tag, the GitHub release and the versioned image. A bot opens the Release PR, so its CI
+runs can wait for approval: approve them on the pull request, then merge when `ci gate` is
+green.
 
 **1.0.0 is a decision, not a side effect.** No commit type leads to it while the project
 is on 0.x. To release it, merge a pull request titled `chore: release 1.0.0` whose body

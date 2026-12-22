@@ -18,7 +18,8 @@ def create_app(web_dist: Path | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
-    dist = web_dist or Path(os.environ.get("RAKSA_WEB_DIST", DEFAULT_WEB_DIST))
+    # `or`, not a default: an empty variable would become Path("."), the working directory.
+    dist = web_dist or Path(os.environ.get("RAKSA_WEB_DIST") or DEFAULT_WEB_DIST)
     if dist.is_dir():
         # Mounted last, so it never hides an API route.
         app.mount("/", StaticFiles(directory=dist, html=True), name="web")

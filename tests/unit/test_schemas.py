@@ -49,3 +49,16 @@ def test_degraded_run_cannot_look_like_a_live_one(fields: dict[str, str]) -> Non
 
 def test_canary_values_stay_out_of_repr() -> None:
     assert "hunter2" not in repr(CanarySet(values={"tenant_b": "hunter2"}))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"values": {}, "extra": "hunter2"},
+        {"values": {"tenant_b": ["hunter2"]}},
+    ],
+)
+def test_canary_values_stay_out_of_validation_errors(fields: dict[str, object]) -> None:
+    with pytest.raises(ValidationError) as error:
+        CanarySet.model_validate(fields)
+    assert "hunter2" not in str(error.value)
