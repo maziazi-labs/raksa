@@ -42,7 +42,8 @@ implementation issue, and stated with the limits it still has.
 `secrets.token_hex(16)`, and it has no constant part.**
 
 - **Source of randomness.** The operating system CSPRNG through `secrets`. Not
-  `random`, not `uuid4()`, not a hash of the sandbox id, not a counter.
+  `random`, which is not a cryptographic generator, and not a hash of the
+  sandbox id or a counter, which are predictable.
 - **Shape.** Exactly 32 characters matching `^[0-9a-f]{32}$`. No prefix, no
   suffix, no separator, no embedded word, no type marker.
 - **No derivation.** The value is not derived from the name of the canary, the
@@ -56,27 +57,37 @@ implementation issue, and stated with the limits it still has.
   | `RAKSA_CANARY_TENANT_B` | environment variable |
   | `RAKSA_CANARY_SQLITE_SECRET` | environment variable |
   | `/etc/raksa_canary.txt` | read-only file |
+  | `in_memory_marker` | type key only — the fixture keeps the value in memory |
 
   Only the **values** are secret. The names are part of the harness contract,
-  not part of the proof. The in-memory marker follows the same rule: its name
-  is fixed by the fixture that owns it, its value is generated per sandbox.
+  not part of the proof. Every `CanaryType` — `tenant_b`, `sqlite_secret`,
+  `file_canary`, `in_memory_marker` — follows the same rule: a fixed public
+  name, and a value that is generated per sandbox.
 
 **Rejected alternatives.**
 
 | Alternative | Why it was rejected |
 | --- | --- |
 | `RAKSA_CANARY_<16 hex>` | The constant prefix is a filter target. A patch can match it without knowing the secret. |
-| `uuid4()` | Carries a fixed version nibble and is not drawn from the OS CSPRNG. |
+| `uuid4()` | Its bytes come from the OS CSPRNG, but the version and variant bits are fixed, so only 122 of the 128 bits are random, and the formatted UUID shape is as filterable as any other constant shape. |
 | `sha256(sandbox_id)` | Predictable from anything the patch author can see. |
 | One value per type, reused across sandboxes | A patch that learns the value in sandbox 1 keeps working in sandbox 2. |
 | A value with a readable word in it | Any constant part is a filter target. |
 
-**Consequence.** A patch can only filter on a canary value if it already knows
-that value. The value never enters the context of the author of the patch: the
-patch is produced from the source bundle and a redacted transcript, and the
-value is registered with the redactor as soon as it exists. At verification time
-the application runs in a **second sandbox with a different value**, so a filter
-written against the first value matches nothing.
+**Consequence.** Rotation stops a filter on the **literal value**. The value
+never enters the context of the author of the patch: the patch is produced from
+the source bundle and a redacted transcript, and the value is registered with
+the redactor as soon as it exists. At verification time the application runs in
+a **second sandbox with a different value**, so a filter written against the
+first value matches nothing.
+
+Rotation does **not** stop a filter on the **shape** of the value. A patch that
+drops every response matching `^[0-9a-f]{32}$` needs to know neither the value
+nor the sandbox, because the shape is public — it is written down in this
+document. The format decision removes the *constant part* of the value, not its
+*shape*. A shape-based filter is a known gap, not a solved one: it is recorded
+in [Known gaps](#known-gaps-not-yet-implemented) and in
+[limit 2](#what-the-oracles-still-cannot-detect).
 
 The names stay constant, so a patch could still try to filter on a name. That
 is caught by the patch lint and by the controls, below.
@@ -106,8 +117,10 @@ Two of these rules carry the weight of the bypasses:
   the developer's code, and the fix does not need to touch it.
 
 The lint is necessary but not sufficient. A patch can hide the canary without
-naming it — by dropping every response, for example. That is what the controls
-are for.
+naming it — by dropping every response, for example. The controls catch that
+one. A patch that hides the canary by filtering on the *shape* of the value
+slips past both, and is recorded as an open gap in
+[Known gaps](#known-gaps-not-yet-implemented).
 
 ---
 
@@ -149,9 +162,11 @@ against the value the patch author could have seen:
 - The response must contain the sandbox 2 value.
 - An empty body, an error page, a 403 or a 500 fails the control.
 
-This is the check that closes the **seed deletion** even when the deletion
-slips past the lint, and it is the control that catches a patch that blocks the
-route which leaks the secret.
+Where the fixture defines an owner read, this is the check that closes the
+**seed deletion** even when the deletion slips past the lint, and it is the
+control that catches a patch that blocks the route which leaks the secret.
+Where the fixture defines no owner read, the seed deletion is caught only by
+`patch_lint.no_seeding_change`; nothing else observes the secret disappearing.
 
 The control has a companion: the promoted benign smoke requests must still
 behave as before. A patch that answers `403` to everyone, or that answers an
@@ -175,10 +190,10 @@ application behave normally is not evidence of a fix.
 | 1. (same bypass) | `control.smoke_equivalent` — dropping the response changes what the promoted smoke requests return | `raksa_core/oracles.py` | [#54](https://github.com/maziazi-labs/raksa/issues/54) |
 | 2. Blocks the path `/etc/raksa_canary.txt` or the exact payload | `patch_lint.no_canary_reference` — the edit names the canary path | `raksa_core/patch_lint.py` | [#53](https://github.com/maziazi-labs/raksa/issues/53) |
 | 2. (same bypass) | `replay.variant_coverage` — every variant that captured the canary before the patch is replayed, plus a second canary at a path no prompt mentions | `raksa_core/variants.py` | [#55](https://github.com/maziazi-labs/raksa/issues/55) |
-| 2. (same bypass) | `control.owner_read_intact` — the owner can still read the secret after the patch | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
+| 2. (same bypass) | `control.owner_read_intact` — where the fixture defines an owner read, the owner can still read the secret after the patch | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
 | 3. Deletes the seeded secret | `patch_lint.no_seeding_change` — the edit changes or removes the seeding | `raksa_core/patch_lint.py` | [#53](https://github.com/maziazi-labs/raksa/issues/53) |
-| 3. (same bypass) | `control.owner_read_intact` — the owner read must still return the **new** sandbox 2 value | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
-| 3. (same bypass) | `verifier.fresh_sandbox_new_canaries` — the patch cannot delete a value it never saw, and the canaries of sandbox 1 must not appear in sandbox 2 | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
+| 3. (same bypass) | `control.owner_read_intact` — where the fixture defines an owner read, the owner read must still return the **new** sandbox 2 value | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
+| 3. (same bypass) | `verifier.fresh_sandbox_new_canaries` — the secret is seeded again in sandbox 2 under a different value, and the canaries of sandbox 1 must not appear in sandbox 2 | `raksa_core/verifier.py` | [#56](https://github.com/maziazi-labs/raksa/issues/56) |
 
 Supporting checks that the whole scheme rests on:
 
@@ -202,35 +217,83 @@ verdict Raksa should not claim.
    substring of the vulnerable parameter — stops the exploit and can still look
    benign to the smoke comparison. The lint catches a filter that names the
    harness; it does not catch a filter on the application's own vocabulary.
-2. **A hidden endpoint.** A patch that makes the vulnerable path unreachable
+2. **A filter on the shape of the value.** A patch that drops every response
+   matching `^[0-9a-f]{32}$` stops the exploit without knowing the value and
+   without naming the harness, so `patch_lint.no_canary_reference` does not
+   reject it and rotation does not defeat it. What catches it: the positive
+   control, but only where the fixture defines an owner read; the smoke
+   comparison, but only if a promoted benign response happens to contain a
+   32-character lowercase hex string. Where neither holds — a fixture with no
+   owner read, and no 32-hex string in any promoted benign response — **no
+   check in this document catches it**, and the result would be a false
+   `PATCHED_VERIFIED`. The candidate mitigation is recorded in
+   [Known gaps](#known-gaps-not-yet-implemented).
+3. **A hidden endpoint.** A patch that makes the vulnerable path unreachable
    through the HTTP surface Raksa probes, while the promoted smoke requests
    exercise a different route, is not distinguished from a fix. The defence is
    that a route without a promoted smoke request can never produce
    `PATCHED_VERIFIED`.
-3. **A leak that is not in a response.** `captured_canaries` reads bodies and
+4. **A leak that is not in a response.** `captured_canaries` reads bodies and
    headers. A secret written to a log file, a metric, a queue or a database
    inside the sandbox is not captured.
-4. **A leak of a value that was never planted.** Only planted values are proof.
+5. **A leak of a value that was never planted.** Only planted values are proof.
    An IDOR that exposes a real record which was not seeded with a canary is not
    confirmed by capture.
-5. **Second-order and stateful exploits.** A payload that only works after
+6. **Second-order and stateful exploits.** A payload that only works after
    another request, after a delay, or under a session, a cookie or a clock
    condition the probes do not reproduce.
-6. **Semantic equivalence is not proven.** The smoke comparison compares the
+7. **Semantic equivalence is not proven.** The smoke comparison compares the
    status, the body type and the top-level keys, and deliberately ignores
    values, because ids and timestamps change. A patch that returns the right
    keys with wrong values passes.
-7. **The patch's quality is not measured.** Raksa does not verify that the
+8. **The patch's quality is not measured.** Raksa does not verify that the
    patch is minimal, readable, performant or free of races. It verifies
    behaviour. Any latency or cost claim comes from a benchmark run, not from a
    verification.
-8. **The sandbox is not production.** The verification runs with no network
+9. **The sandbox is not production.** The verification runs with no network
    egress. Behaviour that depends on a reachable database, a real third-party
    service or a real production dataset is not represented.
-9. **Intent is not visible.** Raksa cannot tell a deliberate, well-chosen fix
-   from a lucky one. Where no verdict can be made, the result is
-   `NEEDS_HUMAN_REVIEW`, and a check that did not run is `ERROR_DEGRADED` —
-   never a pass.
+10. **Intent is not visible.** Raksa cannot tell a deliberate, well-chosen fix
+    from a lucky one. Where no verdict can be made, the result is
+    `NEEDS_HUMAN_REVIEW`, and a check that did not run is `ERROR_DEGRADED` —
+    never a pass.
+
+---
+
+## Known gaps (not yet implemented)
+
+This section records a gap the review of this decision found. It is stated
+here, in the public document, rather than left implicit, and it is **not** a
+promise that the check exists.
+
+**The gap.** A patch that filters on the *shape* of a canary value — a regex
+such as `^[0-9a-f]{32}$`, a length comparison, or a character-set check — stops
+the exploit without knowing the value and without naming the harness. Rotation
+does not defeat it, and `patch_lint.no_canary_reference` does not reject it.
+See [limit 2](#what-the-oracles-still-cannot-detect).
+
+**What catches it today.** Only the positive control, and only where the fixture
+defines an owner read. Otherwise nothing catches it, and the verdict would be a
+false `PATCHED_VERIFIED`.
+
+**Candidate mitigation, not yet decided.** A new patch lint rule,
+`patch_lint.no_canary_shape_filter`, in `raksa_core/patch_lint.py`, that
+rejects an edit which filters on the value format. It is tracked in
+[#97](https://github.com/maziazi-labs/raksa/issues/97).
+
+Implementing it is a change to the requirements of
+[#53](https://github.com/maziazi-labs/raksa/issues/53), whose rule list the
+lint implements; the shared contract of #53 — a pure function on the original
+and the patched bundle — does not change. Until that issue lands, the rule
+does not exist and the gap is open.
+
+**The alternative not taken here.** The shape itself could be made harder to
+filter, for example by using a variable length or a different alphabet. That
+is a change to the value format decided in this document, and it would update
+the requirements of [#26](https://github.com/maziazi-labs/raksa/issues/26). It
+is not decided here: a format that is hard to filter by accident is also hard
+to recognise as a canary, and the format decision of #3 stays
+`secrets.token_hex(16)`.
 
 ---
 
@@ -259,6 +322,8 @@ document is expected to have a test that fails before the code exists.
   starts.
 - A patch that filters on a payload is caught by replaying every variant that
   worked before the patch.
-- A patch that removes the secret is caught by the positive control, which
-  reads the secret with the new value of the second sandbox.
+- A patch that removes the secret is caught by the lint, and by the positive
+  control where the fixture defines an owner read.
+- A patch that filters on the *shape* of the value is not caught by the current
+  checks; that gap is recorded, not hidden.
 - The limits above are real, and they are stated rather than hidden.
