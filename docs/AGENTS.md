@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for AI coding agents in this repository. [CONTRIBUTING.md](docs/CONTRIBUTING.md) has
+Rules for AI coding agents in this repository. [CONTRIBUTING.md](CONTRIBUTING.md) has
 the workflow, the checks and the release rules; they apply to you too.
 
 ## Before you write code
