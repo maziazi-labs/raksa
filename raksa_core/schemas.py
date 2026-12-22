@@ -224,10 +224,12 @@ class ScanResponse(Contract):
     @model_validator(mode="after")
     def _verdict_carries_its_evidence(self) -> Self:
         """A verdict only means something when the evidence behind it is present."""
-        if self.verdict == "NEEDS_HUMAN_REVIEW" and not self.review_reason:
+        reason = (self.review_reason or "").strip()
+        diff = (self.unified_diff or "").strip()
+        if self.verdict == "NEEDS_HUMAN_REVIEW" and not reason:
             raise ValueError("verdict=NEEDS_HUMAN_REVIEW requires review_reason")
         if self.verdict == "PATCHED_VERIFIED":
-            if not self.unified_diff:
+            if not diff:
                 raise ValueError("verdict=PATCHED_VERIFIED requires unified_diff")
             oracle = self.oracle_result
             if oracle is None:
@@ -239,11 +241,7 @@ class ScanResponse(Contract):
                 and oracle.smoke_tests_passed
             ):
                 raise ValueError("verdict=PATCHED_VERIFIED requires every oracle check to pass")
-        if (
-            self.verdict == "PASS_NO_EXPLOIT_CONFIRMED"
-            and self.unresolved_sinks
-            and not self.review_reason
-        ):
+        if self.verdict == "PASS_NO_EXPLOIT_CONFIRMED" and self.unresolved_sinks and not reason:
             # The pass only says that this run found nothing. Sinks nobody
             # attacked stay open, so the pass must say why.
             raise ValueError(

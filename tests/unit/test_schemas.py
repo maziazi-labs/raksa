@@ -157,12 +157,30 @@ def test_patched_verified_needs_a_diff_and_a_passing_oracle() -> None:
     assert scan.verdict == "PATCHED_VERIFIED"
 
 
-def test_patched_verified_without_a_diff_is_rejected() -> None:
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"verdict": "NEEDS_HUMAN_REVIEW", "review_reason": "   "},
+        {
+            "verdict": "PASS_NO_EXPLOIT_CONFIRMED",
+            "unresolved_sinks": [_sink()],
+            "review_reason": "\n\t",
+        },
+    ],
+)
+def test_a_blank_review_reason_is_not_a_reason(fields: dict[str, object]) -> None:
+    with pytest.raises(ValidationError, match="review_reason"):
+        ScanResponse.model_validate({"scan_id": "s1", "status": "COMPLETED", **fields})
+
+
+@pytest.mark.parametrize("diff", [None, "", "  \n"])
+def test_patched_verified_without_a_diff_is_rejected(diff: str | None) -> None:
     with pytest.raises(ValidationError, match="unified_diff"):
         ScanResponse(
             scan_id="s1",
             status="COMPLETED",
             verdict="PATCHED_VERIFIED",
+            unified_diff=diff,
             oracle_result=_passing_oracle(),
         )
 
@@ -177,20 +195,19 @@ def test_patched_verified_without_an_oracle_is_rejected() -> None:
         )
 
 
-def test_patched_verified_with_failing_smoke_tests_is_rejected() -> None:
-    oracle = _passing_oracle().model_copy(update={"smoke_tests_passed": False})
-    with pytest.raises(ValidationError, match="oracle check"):
-        ScanResponse(
-            scan_id="s1",
-            status="COMPLETED",
-            verdict="PATCHED_VERIFIED",
-            unified_diff="--- a/app.py\n+++ b/app.py\n",
-            oracle_result=oracle,
-        )
-
-
-def test_patched_verified_with_a_leaked_canary_is_rejected() -> None:
-    oracle = _passing_oracle().model_copy(update={"canary_leaked": True})
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"boot_ok": False},
+        {"exploit_blocked": False},
+        {"canary_leaked": True},
+        {"smoke_tests_passed": False},
+    ],
+)
+def test_patched_verified_with_a_failing_oracle_check_is_rejected(
+    override: dict[str, bool],
+) -> None:
+    oracle = _passing_oracle().model_copy(update=override)
     with pytest.raises(ValidationError, match="oracle check"):
         ScanResponse(
             scan_id="s1",
