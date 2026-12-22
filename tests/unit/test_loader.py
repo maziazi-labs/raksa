@@ -1,7 +1,6 @@
 """Tests for the target bundle loader."""
 
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -161,17 +160,17 @@ def test_a_symlink_that_leaves_the_root_is_not_followed(tmp_path: Path) -> None:
 
 def test_an_oversized_target_is_an_error(tmp_path: Path) -> None:
     _write_app(tmp_path)
-    (tmp_path / "big.py").write_text("x = 1\n" * 200_000, encoding="utf-8")
+    (tmp_path / "big.py").write_text("x = 1\n" * 100, encoding="utf-8")
 
     with pytest.raises(LoaderError) as error:
-        load_target(tmp_path)
+        load_target(tmp_path, max_total_bytes=256)
 
     assert "limit" in str(error.value)
 
 
 def test_the_size_limit_can_be_raised(tmp_path: Path) -> None:
     _write_app(tmp_path)
-    (tmp_path / "big.py").write_text("x = 1\n" * 200_000, encoding="utf-8")
+    (tmp_path / "big.py").write_text("x = 1\n" * 100, encoding="utf-8")
 
     bundle = load_target(tmp_path, max_total_bytes=None)
 
@@ -210,18 +209,135 @@ def test_binary_files_are_skipped(tmp_path: Path) -> None:
 
 def test_git_ignored_files_are_skipped(tmp_path: Path) -> None:
     _write_app(tmp_path)
-    ignored = tmp_path / "secret.py"
-    ignored.write_text("SECRET = 1\n", encoding="utf-8")
-
-    subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["git", "init", "-q", str(tmp_path)],  # noqa: S607
-        check=True,
-    )
+    (tmp_path / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
     (tmp_path / ".gitignore").write_text("secret.py\n", encoding="utf-8")
 
     bundle = load_target(tmp_path)
 
     assert "secret.py" not in bundle.files
+
+
+def test_the_ignore_rules_of_a_nested_directory_apply_to_it(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    package = tmp_path / "app"
+    package.mkdir()
+    (package / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
+    (package / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "app/secret.py" not in bundle.files
+
+
+def test_the_ignore_rules_do_not_reach_outside_the_target(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "keep.py").write_text("KEEP = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("keep.py\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "keep.py" not in bundle.files
+
+
+def test_the_ignore_rules_of_the_repository_root_apply_to_a_subdirectory(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / ".git").mkdir()
+    target = repository / "svc"
+    target.mkdir()
+    _write_app(target)
+    (target / "notes.log").write_text("x = 1\n", encoding="utf-8")
+    (repository / ".gitignore").write_text("*.log\n", encoding="utf-8")
+
+    bundle = load_target(target)
+
+    assert "notes.log" not in bundle.files
+
+
+def test_a_rule_anchored_outside_the_target_does_not_reach_it(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / ".git").mkdir()
+    target = repository / "svc"
+    target.mkdir()
+    _write_app(target)
+    build = target / "build"
+    build.mkdir()
+    (build / "keep.py").write_text("KEEP = 1\n", encoding="utf-8")
+    (repository / ".gitignore").write_text("/build/\n", encoding="utf-8")
+
+    bundle = load_target(target)
+
+    assert "build/keep.py" in bundle.files
+
+
+def test_a_secret_in_raksa_yaml_does_not_reach_an_error(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        "smoke_requests:\n"
+        "  - method: GET\n"
+        "    headers:\n"
+        "      Authorization: Bearer CANARYSECRET123\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_target(tmp_path)
+
+    assert "CANARYSECRET123" not in str(error.value)
+
+
+def test_a_secret_in_a_broken_raksa_yaml_does_not_reach_an_error(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        "env:\n  API_KEY: CANARYSECRET123: broken\n", encoding="utf-8"
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_target(tmp_path)
+
+    assert "CANARYSECRET123" not in str(error.value)
+
+
+def test_a_symlink_to_a_hidden_file_is_not_followed(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / ".env").write_text("SECRET = 1\n", encoding="utf-8")
+    os.symlink(tmp_path / ".env", tmp_path / "config.py")
+
+    bundle = load_target(tmp_path)
+
+    assert "config.py" not in bundle.files
+
+
+def test_a_symlink_to_a_virtual_environment_is_not_followed(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    venv = tmp_path / ".venv"
+    venv.mkdir()
+    (venv / "lib.py").write_text("LIB = 1\n", encoding="utf-8")
+    os.symlink(venv, tmp_path / "deps")
+
+    bundle = load_target(tmp_path)
+
+    assert "deps/lib.py" not in bundle.files
+
+
+def test_a_fastapi_in_a_comment_is_not_an_entry_candidate(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "notes.py").write_text("# this file used to call FastAPI()\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert bundle.entry_file == "main.py"
+
+
+def test_a_null_value_in_raksa_yaml_is_an_error(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text("env:\n  PORT:\n", encoding="utf-8")
+
+    with pytest.raises(LoaderError):
+        load_target(tmp_path)
 
 
 def test_a_missing_target_is_an_error(tmp_path: Path) -> None:

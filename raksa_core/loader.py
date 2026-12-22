@@ -14,15 +14,17 @@ Rules (from the issue):
   ignores are skipped;
 * symlinks that leave the root are never followed and the total size is
   limited (1 MB by default, which is what the CLI uses).
+
+The ignore rules are read from the ``.gitignore`` files themselves, so the
+loader behaves the same with and without a ``git`` binary.
 """
 
+import ast
 import os
-import re
-import shutil
-import subprocess  # nosec B404
 from pathlib import Path
 from typing import Any
 
+import pathspec
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -54,7 +56,6 @@ _SKIP_DIRECTORIES = frozenset(
 )
 """Virtual environments and caches: never part of a target bundle."""
 
-_FASTAPI_PATTERN = re.compile(r"\bFastAPI\s*\(")
 _FALLBACK_ENTRY_NAMES = ("main.py", "app.py")
 
 
@@ -89,13 +90,23 @@ class RaksaConfig(BaseModel):
     @field_validator("env", "tenant_a_headers", mode="before")
     @classmethod
     def _stringify_values(cls, value: Any) -> Any:
-        """YAML has no notion of a string: ``PORT: 8000`` is still a string here."""
-        if isinstance(value, dict):
-            return {
-                str(key): item if isinstance(item, str) else str(item)
-                for key, item in value.items()
-            }
-        return value
+        """YAML has no notion of a string: ``PORT: 8000`` is still a string here.
+
+        A null value is rejected instead of becoming the string ``"None"``.
+        """
+        if not isinstance(value, dict):
+            return value
+        result: dict[str, str] = {}
+        for key, item in value.items():
+            if item is None:
+                raise ValueError(f"{key} must not be null")
+            if isinstance(item, bool):
+                result[str(key)] = "true" if item else "false"
+            elif isinstance(item, str):
+                result[str(key)] = item
+            else:
+                result[str(key)] = str(item)
+        return result
 
 
 def load_target(
@@ -134,16 +145,22 @@ def _root_of(target: Path) -> Path:
 
 
 def _read_config(root: Path) -> RaksaConfig:
-    """Parse and validate ``root/raksa.yaml``."""
+    """Parse and validate ``root/raksa.yaml``.
+
+    The error messages never carry the content of the file: it may hold
+    secrets (a tenant header, an API key) and those must not reach a log.
+    """
     config_path = root / CONFIG_FILENAME
     if not config_path.is_file():
         return RaksaConfig()
     try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LoaderError(f"{config_path} cannot be read: {exc}") from exc
+        raw_text = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise LoaderError(f"{config_path} cannot be read") from None
+    try:
+        raw = yaml.safe_load(raw_text)
     except yaml.YAMLError as exc:
-        raise LoaderError(f"{config_path} is not valid YAML: {exc}") from exc
+        raise LoaderError(f"{config_path} is not valid YAML: {_yaml_problem(exc)}") from None
     if raw is None:
         return RaksaConfig()
     if not isinstance(raw, dict):
@@ -151,7 +168,34 @@ def _read_config(root: Path) -> RaksaConfig:
     try:
         return RaksaConfig.model_validate(raw)
     except ValidationError as exc:
-        raise LoaderError(f"{config_path} is not a valid raksa config: {exc}") from exc
+        raise LoaderError(
+            f"{config_path} is not a valid raksa config: {_config_problems(exc)}"
+        ) from None
+
+
+def _yaml_problem(error: yaml.YAMLError) -> str:
+    """The safe part of a YAML error: the problem and where it is.
+
+    The message of a YAML error quotes the offending line, which may hold a
+    secret, so only the problem and the position are used.
+    """
+    problem = getattr(error, "problem", None) or type(error).__name__
+    mark = getattr(error, "problem_mark", None)
+    if mark is None:
+        return str(problem)
+    return f"{problem} (line {mark.line + 1}, column {mark.column + 1})"
+
+
+def _config_problems(error: ValidationError) -> str:
+    """The safe part of a validation error: the field and what is wrong.
+
+    Pydantic quotes the value it rejected, so the values are left out.
+    """
+    problems = error.errors(include_input=False, include_url=False, include_context=False)
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}"
+        for problem in problems
+    )
 
 
 def _load_file(target: Path, *, max_total_bytes: int | None) -> TargetBundle:
@@ -179,7 +223,7 @@ def _load_directory(root: Path, *, max_total_bytes: int | None) -> TargetBundle:
     root = root.resolve()
     config = _read_config(root)
     collected = _collect_files(root)
-    ignored = _git_ignored(root, sorted(collected))
+    ignored = _ignored_paths(root, sorted(collected))
     files: dict[str, str] = {}
     total = 0
     for relative in sorted(collected):
@@ -239,7 +283,7 @@ def _walk(
                 _follow_symlink(Path(entry.path), root, relative, collected, followed)
                 continue
             if entry.is_dir(follow_symlinks=False):
-                if entry.name.startswith(".") or entry.name in _SKIP_DIRECTORIES:
+                if _is_skipped(entry.name):
                     continue
                 _walk(Path(entry.path), root, f"{relative}/", collected, followed)
                 continue
@@ -252,6 +296,11 @@ def _walk(
         collected[relative] = Path(entry.path)
 
 
+def _is_skipped(name: str) -> bool:
+    """Whether a directory name is a virtual environment, a cache or hidden."""
+    return name.startswith(".") or name in _SKIP_DIRECTORIES
+
+
 def _follow_symlink(
     link: Path,
     root: Path,
@@ -259,7 +308,11 @@ def _follow_symlink(
     collected: dict[str, Path],
     followed: set[Path],
 ) -> None:
-    """Collect the target of a symlink, unless it leaves the root."""
+    """Collect the target of a symlink, unless it leaves the root.
+
+    The rules for hidden paths, virtual environments and caches apply to the
+    resolved target too: a link must not smuggle a skipped path back in.
+    """
     try:
         real = link.resolve()
     except OSError:
@@ -268,6 +321,8 @@ def _follow_symlink(
         real.relative_to(root)
     except ValueError:
         # A symlink that leaves the root is never followed.
+        return
+    if _is_skipped(real.name):
         return
     if real.is_dir():
         if real in followed:
@@ -280,31 +335,156 @@ def _follow_symlink(
         collected[relative] = real
 
 
-def _git_ignored(root: Path, relatives: list[str]) -> set[str]:
-    """The paths under ``root`` that git ignores.
+def _ignored_paths(root: Path, relatives: list[str]) -> set[str]:
+    """The paths under ``root`` that the ignore rules cover.
 
-    Returns an empty set when git is unavailable or ``root`` is not a
-    repository: an unknown ignore state is not a reason to drop a file.
+    The rules are read from the ``.gitignore`` files, so the result does not
+    depend on a ``git`` binary being installed.
     """
     if not relatives:
         return set()
-    git = shutil.which("git")
-    if git is None:
+    spec = _ignore_spec(root)
+    if spec is None:
         return set()
-    payload = "\0".join(relatives).encode("utf-8")
+    return {relative for relative in relatives if _is_ignored(spec, relative)}
+
+
+def _ignore_spec(root: Path) -> pathspec.PathSpec[Any] | None:
+    """One specification that holds every ignore rule that applies to ``root``.
+
+    The rules of a parent directory apply to the whole subtree, the rules of a
+    nested directory only to that subtree. The rules are ordered from the
+    shallowest to the deepest, because the last matching rule wins.
+    """
+    patterns: list[str] = []
+    for base in _ignore_bases(root):
+        for pattern in _read_ignore_file(base / ".gitignore"):
+            converted = _to_root_relative(pattern, base, root)
+            if converted is not None:
+                patterns.append(converted)
+    if not patterns:
+        return None
+    return pathspec.PathSpec.from_lines("gitignore", patterns)
+
+
+def _ignore_bases(root: Path) -> list[Path]:
+    """Every directory whose ``.gitignore`` applies to ``root``.
+
+    The chain from the repository root down to ``root`` and every nested
+    directory of ``root`` that holds a ``.gitignore``.
+    """
+    bases: list[Path] = []
+    chain: list[Path] = []
+    current = root
+    while True:
+        chain.append(current)
+        if current == _repository_root(root):
+            break
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    bases.extend(reversed(chain))
+    for directory in _nested_directories(root):
+        if (directory / ".gitignore").is_file():
+            bases.append(directory)
+    return bases
+
+
+def _repository_root(root: Path) -> Path:
+    """The root of the repository ``root`` belongs to, or ``root`` itself."""
+    current = root
+    while True:
+        if (current / ".git").exists():
+            return current
+        parent = current.parent
+        if parent == current:
+            return root
+        current = parent
+
+
+def _nested_directories(root: Path) -> list[Path]:
+    """Every directory below ``root``, shallowest first."""
+    directories: list[Path] = []
+    for directory, subdirectories, _ in os.walk(root):
+        current = Path(directory)
+        for name in sorted(subdirectories):
+            if _is_skipped(name):
+                continue
+            directories.append(current / name)
+    return sorted(directories)
+
+
+def _read_ignore_file(path: Path) -> list[str]:
+    """The patterns of a ``.gitignore`` file, empty when there is none."""
     try:
-        result = subprocess.run(  # noqa: S603  # nosec B603
-            [git, "-C", str(root), "check-ignore", "--stdin", "-z"],
-            input=payload,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    if result.returncode not in (0, 1):
-        return set()
-    return {path for path in result.stdout.decode("utf-8", "replace").split("\0") if path}
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    return lines
+
+
+def _to_root_relative(pattern: str, base: Path, root: Path) -> str | None:
+    """A pattern of ``base/.gitignore`` as a pattern relative to ``root``.
+
+    A pattern without a slash matches at any depth below its directory, a
+    pattern with a slash is anchored to it.
+    """
+    negated = pattern.startswith("!")
+    body = pattern[1:] if negated else pattern
+    body = body.strip()
+    if not body or body.startswith("#"):
+        return None
+    directory_only = body.endswith("/")
+    body = body.rstrip("/")
+    if not body:
+        return None
+    anchored = "/" in body
+    if body.startswith("/"):
+        body = body.lstrip("/")
+        anchored = True
+    if directory_only:
+        body = f"{body}/**"
+    relation, prefix = _relation_of(base, root)
+    if relation == "ancestor":
+        if anchored:
+            # The pattern is anchored to the ancestor, so it only reaches the
+            # files of the root when it points into it.
+            if not body.startswith(f"{prefix}/"):
+                return None
+            body = body[len(prefix) + 1 :]
+    elif relation == "nested":
+        # A nested directory only governs its own subtree.
+        body = f"{prefix}/{body}" if anchored else f"{prefix}/**/{body}"
+    return f"!{body}" if negated else body
+
+
+def _relation_of(base: Path, root: Path) -> tuple[str, str]:
+    """How ``base`` relates to ``root``: the root itself, above it or below it.
+
+    The prefix is the path of ``base`` inside ``root`` when ``base`` is below
+    it, and the path of ``root`` inside ``base`` when ``base`` is above it.
+    """
+    if base == root:
+        return "root", ""
+    try:
+        return "nested", base.relative_to(root).as_posix()
+    except ValueError:
+        pass
+    try:
+        return "ancestor", root.relative_to(base).as_posix()
+    except ValueError:
+        return "root", ""
+
+
+def _is_ignored(spec: pathspec.PathSpec[Any], relative: str) -> bool:
+    """Whether the ignore rules cover ``relative``.
+
+    A file is ignored when one of its parent directories is ignored: git
+    does not bring a file back once its directory is excluded.
+    """
+    parts = relative.split("/")
+    return any(spec.match_file("/".join(parts[:index])) for index in range(1, len(parts) + 1))
 
 
 def _read_text(path: Path) -> str | None:
@@ -362,7 +542,7 @@ def _detect_entry(files: dict[str, str], config: RaksaConfig) -> str:
     candidates = sorted(
         relative
         for relative, content in files.items()
-        if relative.endswith(".py") and _FASTAPI_PATTERN.search(content)
+        if relative.endswith(".py") and _creates_fastapi(content)
     )
     if len(candidates) == 1:
         return candidates[0]
@@ -380,3 +560,24 @@ def _detect_entry(files: dict[str, str], config: RaksaConfig) -> str:
         "no entry file found: no file creates a FastAPI() and neither "
         f"{' nor '.join(_FALLBACK_ENTRY_NAMES)} is present"
     )
+
+
+def _creates_fastapi(source: str) -> bool:
+    """Whether the source creates a ``FastAPI()``.
+
+    The code is parsed, so a comment or a docstring that mentions
+    ``FastAPI()`` does not make a file an entry candidate.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if isinstance(function, ast.Name) and function.id == "FastAPI":
+            return True
+        if isinstance(function, ast.Attribute) and function.attr == "FastAPI":
+            return True
+    return False
