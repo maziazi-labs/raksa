@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for AI coding agents in this repository. [CONTRIBUTING.md](CONTRIBUTING.md) has
+Rules for AI coding agents in this repository. [CONTRIBUTING.md](docs/CONTRIBUTING.md) has
 the workflow, the checks and the release rules; they apply to you too.
 
 ## Before you write code
@@ -37,7 +37,7 @@ the workflow, the checks and the release rules; they apply to you too.
 
 - Use Conventional Commits for every commit and every pull request title.
 - Never write an issue number such as (#12) in a PR title; put `Closes #12` in the PR body.
-- Never edit version numbers in pyproject.toml, uv.lock, CHANGELOG.md or
+- Never edit version numbers in pyproject.toml, uv.lock, docs/CHANGELOG.md or
   .release-please-manifest.json, and never move git tags. release-please owns them.
 - Keep feature (feat), bug-fix (fix) and refactor changes in separate PRs when possible.
 - Never add the `ready-to-merge` label yourself. Only the reviewer does.

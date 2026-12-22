@@ -78,9 +78,10 @@ docker build -t raksa . && docker run --rm -p 8080:8080 raksa
 | `api/` | REST API, also serves the dashboard |
 | `web/` | Dashboard (React, Vite, Tailwind) |
 | `fixtures/` | Small FastAPI apps used as scan targets, some vulnerable on purpose |
+| `docs/` | Contribution guide, security policy, changelog and public guides |
 | `tests/` | `unit` (offline), `sandbox` (Docker), `e2e_eval` (real LLM and sandbox) |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [SECURITY.md](SECURITY.md)
+See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for the workflow and [SECURITY.md](docs/SECURITY.md)
 to report a vulnerability.
 
 ## License

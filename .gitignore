@@ -10,15 +10,16 @@
 # ---------------------------------------------------------------------------
 # Every .md file is ignored unless it is named here. Specs, plans, drafts,
 # review notes and agent scratch files stay local. To publish a new document,
-# add a line for it in the same pull request.
+# add a line for it in the same pull request. The root keeps only the README and
+# the files that agents read there; everything else goes to docs/.
 *.md
 *.mdx
 !/README.md
-!/CHANGELOG.md
-!/CONTRIBUTING.md
-!/SECURITY.md
 !/AGENTS.md
 !/CLAUDE.md
+!/docs/CHANGELOG.md
+!/docs/CONTRIBUTING.md
+!/docs/SECURITY.md
 !/fixtures/README.md
 !/.github/**/*.md
 !/docs/public/**/*.md

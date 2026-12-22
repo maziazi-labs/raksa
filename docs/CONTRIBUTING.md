@@ -35,7 +35,7 @@ paid services: `uv run pytest tests/e2e_eval -m live`.
 - Scopes: `core`, `recon`, `sandbox`, `agents`, `oracles`, `ledger`, `cli`, `mcp`,
   `api`, `web`, `fixtures`, `bench`, `ci`.
 - Do not write an issue number in the title. `Closes #12` belongs in the body.
-- Never edit a version, `CHANGELOG.md`, `.release-please-manifest.json` or a tag by
+- Never edit a version, `docs/CHANGELOG.md`, `.release-please-manifest.json` or a tag by
   hand. release-please owns them.
 
 | Merged since the last release | Next version while on 0.x |
@@ -60,5 +60,4 @@ Release-As: 1.0.0
 ## Files that stay out of git
 
 `.gitignore` ignores every Markdown file except the ones it names. Plans, specs and
-drafts stay on your machine. To publish a new document, add it to the allowlist in the
-same pull request. CI fails when a tracked file matches `.gitignore`.
+drafts stay on your machine. New documents go to `docs/public/`, not to the root. CI fails when a tracked file matches `.gitignore`.

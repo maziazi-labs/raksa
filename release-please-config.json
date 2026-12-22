@@ -9,7 +9,7 @@
   "packages": {
     ".": {
       "package-name": "raksa",
-      "changelog-path": "CHANGELOG.md",
+      "changelog-path": "docs/CHANGELOG.md",
       "extra-files": [
         {
           "type": "toml",
