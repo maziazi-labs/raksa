@@ -1,0 +1,111 @@
+name: Pipeline
+
+# Runner: this repository follows the org default (private -> self-hosted,
+# public -> GitHub-hosted). When the self-hosted runner is offline, set the
+# repository variable USE_SELF_HOSTED_RUNNER=false to use GitHub-hosted runners.
+on:
+  # No path filter: `ci gate` is the one required check, and a required check
+  # that does not report blocks the pull request forever.
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force-github-runner:
+        description: "Use GitHub-hosted runners for this run"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    uses: maziazi-labs/ci-templates/.github/workflows/secret-scan.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ !inputs.force-github-runner && vars.USE_SELF_HOSTED_RUNNER != 'false' }}
+
+  # `git add -f` gets past .gitignore. This does not let it past review.
+  hygiene:
+    name: hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: No tracked file matches .gitignore
+        run: |
+          ignored=$(git ls-files --cached --ignored --exclude-standard)
+          if [ -n "$ignored" ]; then
+            echo "::error::These tracked files match .gitignore:"
+            echo "$ignored"
+            exit 1
+          fi
+
+  python:
+    concurrency:
+      group: python-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: maziazi-labs/ci-templates/.github/workflows/ci-universal.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ !inputs.force-github-runner && vars.USE_SELF_HOSTED_RUNNER != 'false' }}
+      container-image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+      test-command: |
+        uv sync --locked --all-extras
+        uv run --no-sync ruff check .
+        uv run --no-sync ruff format --check .
+        uv run --no-sync mypy
+        uv run --no-sync bandit -q -r raksa_core raksa_cli raksa_mcp api
+        uv run --no-sync pytest
+        uv build
+
+  web:
+    concurrency:
+      group: web-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: maziazi-labs/ci-templates/.github/workflows/ci-universal.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ !inputs.force-github-runner && vars.USE_SELF_HOSTED_RUNNER != 'false' }}
+      container-image: mirror.gcr.io/library/node:22-bookworm-slim
+      test-command: |
+        cd web
+        npm ci
+        npm run lint
+        npm run typecheck
+        npm test
+        npm run build
+
+  ci-gate:
+    name: ci gate
+    if: always()
+    needs: [secrets, hygiene, python, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: maziazi-labs/ci-templates/.github/actions/ci-gate@v1.6.0
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          allow-skipped: "false"
+
+  versioning:
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: maziazi-labs/ci-templates/.github/workflows/cd-versioning.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
+
+  # Every merge to main publishes `sha-<commit>` and `latest`. The commit that
+  # merges a Release PR also gets its version tag. No deploy target yet.
+  image:
+    needs: [versioning]
+    permissions:
+      contents: read
+      packages: write
+    uses: maziazi-labs/ci-templates/.github/workflows/cd-backend-docker.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
+      version-tag: ${{ needs.versioning.outputs.tag_name }}

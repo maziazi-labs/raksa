@@ -1,0 +1,16 @@
+# Allowlist: only what the image needs. Secrets and local notes cannot leak in.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!NOTICE
+!raksa_core
+!raksa_cli
+!raksa_mcp
+!api
+!fixtures
+!web
+web/node_modules
+web/dist
+**/__pycache__

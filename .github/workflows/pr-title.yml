@@ -1,0 +1,16 @@
+name: PR Title
+
+# Separate from the pipeline, so fixing a title does not run CI again.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  title:
+    uses: maziazi-labs/ci-templates/.github/workflows/pr-title.yml@v1.6.0
+    with:
+      use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}

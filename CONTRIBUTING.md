@@ -1,0 +1,61 @@
+# Contributing
+
+## Workflow
+
+1. Pick an issue. Its write scope lists the files you may change, and its
+   acceptance criteria say when it is done.
+2. Create a branch from `main`: `feat/<issue>-<topic>` or `fix/<issue>-<topic>`.
+3. Open a pull request with `Closes #<issue>` in the body.
+4. Get `ci gate` green and pass the review. A maintainer squash-merges.
+
+One pull request covers one issue. A change to `raksa_core/schemas.py` or
+`raksa_core/sandbox/base.py` is a contract change and gets its own pull request.
+
+## Checks
+
+Run what CI runs:
+
+```bash
+uv sync --locked --all-extras
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run bandit -q -r raksa_core raksa_cli raksa_mcp api
+uv run pytest
+npm --prefix web run lint && npm --prefix web run typecheck
+npm --prefix web test && npm --prefix web run build
+```
+
+`tests/sandbox` needs Docker: `uv run pytest tests/sandbox`. `tests/e2e_eval` calls
+paid services: `uv run pytest tests/e2e_eval -m live`.
+
+## Commits and releases
+
+- Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org):
+  `<type>(<scope>): <lowercase description>`. The title becomes the commit on `main`.
+- Scopes: `core`, `recon`, `sandbox`, `agents`, `oracles`, `ledger`, `cli`, `mcp`,
+  `api`, `web`, `fixtures`, `bench`, `ci`.
+- Do not write an issue number in the title. `Closes #12` belongs in the body.
+- Never edit a version, `CHANGELOG.md`, `.release-please-manifest.json` or a tag by
+  hand. release-please owns them.
+
+| Merged since the last release | Next version while on 0.x |
+| --- | --- |
+| `feat`, or any breaking change (`!`) | minor: 0.1.0 to 0.2.0 |
+| only `fix` or `perf` | patch: 0.1.0 to 0.1.1 |
+| only `docs`, `test`, `ci`, `build`, `chore`, `refactor` | no release |
+
+release-please keeps one Release PR open. Merge it when every issue in the current
+milestone is closed, so that one milestone becomes one version. That merge creates
+the tag, the GitHub release and the versioned image. GitHub does not start CI on the
+Release PR, because a bot opened it.
+
+**1.0.0 is a decision, not a side effect.** To release it, add `"release-as": "1.0.0"`
+to the `"."` package in `release-please-config.json`, merge that as
+`chore: release 1.0.0`, then merge the Release PR. Remove the line right after, or
+every later release is 1.0.0 again.
+
+## Files that stay out of git
+
+`.gitignore` ignores every Markdown file except the ones it names. Plans, specs and
+drafts stay on your machine. To publish a new document, add it to the allowlist in the
+same pull request. CI fails when a tracked file matches `.gitignore`.

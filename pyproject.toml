@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "raksa"
+# Owned by release-please. Do not edit by hand.
+version = "0.0.0"
+description = "Security gate for Python FastAPI services: fast checks while you code, exploit-verified patches before you merge."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Muhamad Azis" }]
+keywords = ["security", "fastapi", "mcp", "sandbox", "code-review"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+]
+# The base install is Flow 1 (editor feedback): no LLM client, no sandbox SDK.
+dependencies = [
+  "bandit>=1.9",
+  "fastmcp>=4.2",
+  "httpx>=0.28",
+  "pydantic>=2.12",
+  "typer>=0.20",
+]
+
+[project.optional-dependencies]
+# Flow 2: the pre-merge gate.
+gate = ["aiosqlite>=0.22", "e2b>=2.6", "instructor>=1.13", "openai>=2.8"]
+# REST API and dashboard host.
+api = ["fastapi>=0.121", "uvicorn>=0.38"]
+
+[project.scripts]
+raksa = "raksa_cli.main:app"
+
+[project.urls]
+Repository = "https://github.com/maziazi-labs/raksa"
+Issues = "https://github.com/maziazi-labs/raksa/issues"
+
+[dependency-groups]
+dev = ["mypy>=1.18", "pytest>=9", "pytest-asyncio>=1.3", "ruff>=0.14"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["raksa_core", "raksa_cli", "raksa_mcp"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/raksa_core", "/raksa_cli", "/raksa_mcp", "/README.md", "/LICENSE", "/NOTICE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# Fixtures are deliberately vulnerable targets, not project code.
+extend-exclude = ["fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "ASYNC", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+packages = ["raksa_core", "raksa_cli", "raksa_mcp", "api"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+  "sandbox: needs a local Docker daemon",
+  "live: calls a real LLM and a real sandbox; costs money",
+]
