@@ -49,6 +49,10 @@ DYNAMIC_ROUTE: Final = "<dynamic>"
 #: The method recon reports for a route whose methods it could not resolve.
 _DYNAMIC_METHOD: Final = "<dynamic>"
 
+#: The same markers, uppercased: the guard compares methods in upper case.
+_DYNAMIC_METHOD_UPPER: Final = _DYNAMIC_METHOD.upper()
+_DYNAMIC_ROUTE_UPPER: Final = DYNAMIC_ROUTE.upper()
+
 #: The largest body one request may carry, in bytes.
 DEFAULT_MAX_BODY_BYTES: Final = 65_536
 
@@ -355,9 +359,9 @@ class _RouteMatcher:
             return True
         wanted = method.upper()
         for route_method, route_path in self._routes:
-            if route_method != _DYNAMIC_METHOD and route_method != wanted:
+            if route_method != _DYNAMIC_METHOD_UPPER and route_method != wanted:
                 continue
-            if route_path == DYNAMIC_ROUTE:
+            if route_path.upper() == _DYNAMIC_ROUTE_UPPER:
                 return True
             if _path_matches(route_path, path):
                 return True

@@ -171,6 +171,17 @@ def test_an_attack_is_kept_when_a_known_route_is_dynamic() -> None:
     assert len(guarded.attacks) == 1
 
 
+def test_an_attack_is_kept_when_a_known_route_has_a_dynamic_method() -> None:
+    routes = [
+        EndpointInfo(
+            file="app.py", line=10, method="<dynamic>", path="/users/{user_id}", handler="h"
+        ),
+    ]
+    plan = _plan(_attack(path="/users/42"))
+    guarded = validate_attack_plan(plan, routes=routes)
+    assert len(guarded.attacks) == 1
+
+
 def test_an_attack_is_kept_when_no_route_is_known() -> None:
     plan = _plan(_attack(path="/whatever/42"))
     guarded = validate_attack_plan(plan)
