@@ -273,6 +273,43 @@ def test_a_rule_anchored_outside_the_target_does_not_reach_it(tmp_path: Path) ->
     assert "build/keep.py" in bundle.files
 
 
+@pytest.mark.parametrize(
+    ("rule", "ignored", "kept"),
+    [
+        ("/svc/models.py", {"models.py"}, {"pkg/models.py"}),
+        ("svc/models.py", {"models.py"}, {"pkg/models.py"}),
+        ("/svc/*.py", {"main.py"}, {"pkg/models.py", "secrets/key.py"}),
+        ("**/key.py", {"secrets/key.py"}, {"pkg/models.py"}),
+        ("**/secrets/", {"secrets/key.py"}, {"pkg/models.py"}),
+    ],
+)
+def test_ancestor_ignore_rules_keep_git_semantics(
+    tmp_path: Path, rule: str, ignored: set[str], kept: set[str]
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / ".git").mkdir()
+    target = repository / "svc"
+    target.mkdir()
+    _write_app(target)
+    (target / "models.py").write_text("M = 1\n", encoding="utf-8")
+    package = target / "pkg"
+    package.mkdir()
+    (package / "models.py").write_text("M = 2\n", encoding="utf-8")
+    secrets = target / "secrets"
+    secrets.mkdir()
+    (secrets / "key.py").write_text("KEY = 1\n", encoding="utf-8")
+    (target / "raksa.yaml").write_text("entry: pkg/models.py\n", encoding="utf-8")
+    (repository / ".gitignore").write_text(f"{rule}\n", encoding="utf-8")
+
+    bundle = load_target(target)
+
+    for relative in ignored:
+        assert relative not in bundle.files
+    for relative in kept:
+        assert relative in bundle.files
+
+
 def test_a_directory_rule_ignores_nested_directories(tmp_path: Path) -> None:
     _write_app(tmp_path)
     secrets = tmp_path / "app" / "secrets"

@@ -338,33 +338,31 @@ def _follow_symlink(
 def _ignored_paths(root: Path, relatives: list[str]) -> set[str]:
     """The paths under ``root`` that the ignore rules cover.
 
-    The rules are read from the ``.gitignore`` files, so the result does not
-    depend on a ``git`` binary being installed.
+    The rules are read from the ``.gitignore`` files themselves, so the result
+    does not depend on a ``git`` binary being installed.
     """
     if not relatives:
         return set()
-    spec = _ignore_spec(root)
-    if spec is None:
+    rules = _ignore_rules(root)
+    if not rules:
         return set()
-    return {relative for relative in relatives if _is_ignored(spec, relative)}
+    return {relative for relative in relatives if _is_ignored(rules, root, relative)}
 
 
-def _ignore_spec(root: Path) -> pathspec.PathSpec[Any] | None:
-    """One specification that holds every ignore rule that applies to ``root``.
+def _ignore_rules(root: Path) -> list[tuple[Path, pathspec.PathSpec[Any]]]:
+    """One specification per ``.gitignore`` that applies to ``root``.
 
-    The rules of a parent directory apply to the whole subtree, the rules of a
-    nested directory only to that subtree. The rules are ordered from the
-    shallowest to the deepest, because the last matching rule wins.
+    The rules are ordered from the shallowest to the deepest: the last
+    matching rule wins. Each specification holds the lines of its own
+    ``.gitignore`` unchanged and is matched against paths relative to that
+    directory, the way git does it.
     """
-    patterns: list[str] = []
+    rules: list[tuple[Path, pathspec.PathSpec[Any]]] = []
     for base in _ignore_bases(root):
-        for pattern in _read_ignore_file(base / ".gitignore"):
-            converted = _to_root_relative(pattern, base, root)
-            if converted is not None:
-                patterns.append(converted)
-    if not patterns:
-        return None
-    return pathspec.PathSpec.from_lines("gitignore", patterns)
+        lines = _read_ignore_file(base / ".gitignore")
+        if lines:
+            rules.append((base, pathspec.PathSpec.from_lines("gitignore", lines)))
+    return rules
 
 
 def _ignore_bases(root: Path) -> list[Path]:
@@ -424,71 +422,35 @@ def _read_ignore_file(path: Path) -> list[str]:
     return lines
 
 
-def _to_root_relative(pattern: str, base: Path, root: Path) -> str | None:
-    """A pattern of ``base/.gitignore`` as a pattern relative to ``root``.
-
-    The pattern is handed to pathspec unchanged wherever possible: it already
-    understands ``/``, a trailing ``/``, ``**`` and ``!``. Only a pattern of
-    another directory needs its scope added.
-    """
-    negated = pattern.startswith("!")
-    body = pattern[1:] if negated else pattern
-    body = body.strip()
-    if not body or body.startswith("#"):
-        return None
-    relation, prefix = _relation_of(base, root)
-    if relation == "ancestor":
-        if _is_anchored(body):
-            # The pattern is anchored to the ancestor, so it only reaches the
-            # files of the root when it points into it.
-            stripped = body.lstrip("/")
-            if not stripped.startswith(f"{prefix}/"):
-                return None
-            body = stripped[len(prefix) + 1 :]
-    elif relation == "nested":
-        # A nested directory only governs its own subtree.
-        body = f"{prefix}/{body.lstrip('/')}" if _is_anchored(body) else f"{prefix}/**/{body}"
-    return f"!{body}" if negated else body
-
-
-def _is_anchored(body: str) -> bool:
-    """Whether a gitignore pattern is anchored to the directory of its file.
-
-    A pattern without a slash (a trailing slash does not count) matches at
-    any depth below that directory; every other pattern is anchored to it.
-    """
-    return body.startswith("/") or "/" in body.rstrip("/")
-
-
-def _relation_of(base: Path, root: Path) -> tuple[str, str]:
-    """How ``base`` relates to ``root``: the root itself, above it or below it.
-
-    The prefix is the path of ``base`` inside ``root`` when ``base`` is below
-    it, and the path of ``root`` inside ``base`` when ``base`` is above it.
-    """
-    if base == root:
-        return "root", ""
-    try:
-        return "nested", base.relative_to(root).as_posix()
-    except ValueError:
-        pass
-    try:
-        return "ancestor", root.relative_to(base).as_posix()
-    except ValueError:
-        return "root", ""
-
-
-def _is_ignored(spec: pathspec.PathSpec[Any], relative: str) -> bool:
+def _is_ignored(
+    rules: list[tuple[Path, pathspec.PathSpec[Any]]],
+    root: Path,
+    relative: str,
+) -> bool:
     """Whether the ignore rules cover ``relative``.
 
-    A file is ignored when one of its parent directories is ignored: git
-    does not bring a file back once its directory is excluded. The parent
-    directories are tested with a trailing slash, because a rule like
-    ``build/`` only matches a directory.
+    Every parent directory is judged before the file itself, because git does
+    not bring a file back once its directory is excluded. At each step the
+    patterns of every applicable ``.gitignore`` are applied in order, from the
+    shallowest to the deepest, so the last matching rule wins.
     """
     parts = relative.split("/")
-    parents = ("/".join(parts[:index]) + "/" for index in range(1, len(parts)))
-    return spec.match_file(relative) or any(spec.match_file(parent) for parent in parents)
+    ignored = False
+    for index in range(1, len(parts) + 1):
+        candidate = root.joinpath(*parts[:index])
+        is_directory = index < len(parts)
+        for base, spec in rules:
+            if not candidate.parent.is_relative_to(base):
+                continue
+            value = candidate.relative_to(base).as_posix()
+            if is_directory:
+                value += "/"
+            for pattern in spec.patterns:
+                if pattern.match_file(value):
+                    ignored = pattern.include
+        if ignored and is_directory:
+            return True
+    return ignored
 
 
 def _read_text(path: Path) -> str | None:
