@@ -58,7 +58,11 @@ def render_check_json(
     *,
     unchecked: Sequence[str] = (),
 ) -> str:
-    """Render the static scan and the dependency check as one JSON document."""
+    """Render the static scan and the dependency check as one JSON document.
+
+    The feedback note and any files that could not be checked travel with the
+    two shared results.
+    """
     payload = {
         "note": FEEDBACK_NOTE,
         "not_checked": list(unchecked),
