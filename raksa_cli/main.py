@@ -25,8 +25,6 @@ from raksa_core.schemas import StaticScanResult
 
 LOGGER = get_logger("core.recon")
 
-_MANIFEST_NAMES = frozenset({"pyproject.toml", "requirements.txt"})
-
 app = typer.Typer(
     name="raksa",
     help="Security gate for Python FastAPI services.",
@@ -36,17 +34,28 @@ app = typer.Typer(
 
 
 class _TraceWatcher(logging.Handler):
-    """Notice when a recon part reported a failure in the trace."""
+    """Notice when a recon part failed or a Python file could not be parsed."""
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
         self.failed = False
+        self.unchecked: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        # Syntax warnings are findings from a part that did run; only a part
-        # failure means a check did not run.
-        if record.getMessage().startswith("recon part "):
+        message = record.getMessage()
+        if message.startswith("recon part "):
             self.failed = True
+        elif message.startswith("cannot parse "):
+            self._note_unchecked(message.split()[2])
+        elif record.name == "raksa.core.recon" and message.startswith("syntax error in "):
+            # routes.py parses every file of the bundle; only Python files are
+            # part of static recon.
+            self._note_unchecked(message.split()[3])
+
+    def _note_unchecked(self, name: str) -> None:
+        name = name.rstrip(":")
+        if name.endswith(".py") and name not in self.unchecked:
+            self.unchecked.append(name)
 
 
 def _not_implemented(command: str) -> NoReturn:
@@ -91,12 +100,16 @@ def check(
         typer.echo(f"raksa check: dependency check failed: {error}", err=True)
         raise typer.Exit(DEGRADED) from None
 
+    if trace.unchecked:
+        typer.echo(f"raksa check: not checked: {', '.join(trace.unchecked)}", err=True)
     typer.echo(
-        render_check_json(scan, dependencies) if json_output else render_check(scan, dependencies)
+        render_check_json(scan, dependencies, unchecked=trace.unchecked)
+        if json_output
+        else render_check(scan, dependencies, unchecked=trace.unchecked)
     )
 
     statuses = {item.status for item in dependencies.packages}
-    if trace.failed or "UNVERIFIED_OFFLINE" in statuses:
+    if trace.failed or trace.unchecked or "UNVERIFIED_OFFLINE" in statuses:
         raise typer.Exit(DEGRADED)
     if scan.dangerous_sinks or scan.bandit_findings or "HALLUCINATED_404" in statuses:
         raise typer.Exit(BLOCK)
@@ -105,9 +118,11 @@ def check(
 
 def _is_manifest(path: Path) -> bool:
     """Say whether a path is a dependency manifest itself."""
-    return path.is_file() and (
-        path.name in _MANIFEST_NAMES
-        or (path.name.startswith("requirements-") and path.suffix == ".txt")
+    if not path.is_file():
+        return False
+    return path.name == "pyproject.toml" or (
+        path.suffix == ".txt"
+        and (path.name.startswith("requirements") or path.name.endswith("-requirements.txt"))
     )
 
 

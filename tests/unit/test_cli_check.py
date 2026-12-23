@@ -179,3 +179,31 @@ def test_a_non_python_file_exits_degraded(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "nothing was checked" not in result.stdout
+
+
+def test_a_python_file_with_a_syntax_error_is_named_and_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "bad.py"
+    target.write_text("def f(:\n    eval(input())\n")
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "bad.py" in result.stdout
+    assert "bad.py" in result.stderr
+    assert "No dangerous calls found." not in result.stdout
+
+
+def test_a_suffix_manifest_runs_the_dependency_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _dependencies(monkeypatch, PackageStatus(name="fastapi", status="VERIFIED"))
+    manifest = tmp_path / "dev-requirements.txt"
+    manifest.write_text("fastapi==0.168.4\n")
+
+    result = runner.invoke(app, ["check", str(manifest)])
+
+    assert result.exit_code == 0
+    assert seen == [manifest]

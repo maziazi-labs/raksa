@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 from raksa_core.hints import render_hint
 from raksa_core.redaction import Redactor
@@ -16,10 +17,15 @@ FEEDBACK_NOTE = "Raksa check: feedback only, not the merge gate."
 def render_check(
     scan: StaticScanResult,
     dependencies: DependencyCheckResult | None,
+    *,
+    unchecked: Sequence[str] = (),
 ) -> str:
     """Render a readable report with `file:line` for every finding."""
     redactor = Redactor()
     sections = [FEEDBACK_NOTE]
+
+    if unchecked:
+        sections.append("\nNot checked: " + ", ".join(unchecked))
 
     sinks = scan.dangerous_sinks
     if sinks:
@@ -27,7 +33,7 @@ def render_check(
         for sink in sinks:
             sections.append("")
             sections.append(redactor.redact(render_hint(sink)))
-    else:
+    elif not unchecked:
         sections.append("\nNo dangerous calls found.")
 
     if scan.bandit_findings:
@@ -49,10 +55,13 @@ def render_check(
 def render_check_json(
     scan: StaticScanResult,
     dependencies: DependencyCheckResult | None,
+    *,
+    unchecked: Sequence[str] = (),
 ) -> str:
     """Render the static scan and the dependency check as one JSON document."""
     payload = {
         "note": FEEDBACK_NOTE,
+        "not_checked": list(unchecked),
         "static_scan": scan.model_dump(mode="json"),
         "dependency_check": (
             dependencies.model_dump(mode="json") if dependencies is not None else None
