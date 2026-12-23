@@ -42,18 +42,22 @@ class _TraceWatcher(logging.Handler):
         self.unchecked: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        message = record.getMessage()
-        if message.startswith("recon part "):
+        template = record.msg if isinstance(record.msg, str) else ""
+        if template.startswith("recon part "):
             self.failed = True
-        elif message.startswith("cannot parse "):
-            self._note_unchecked(message.split()[2])
-        elif record.name == "raksa.core.recon" and message.startswith("syntax error in "):
-            # routes.py parses every file of the bundle; only Python files are
-            # part of static recon.
-            self._note_unchecked(message.split()[3])
+        elif (
+            isinstance(record.args, tuple)
+            and record.args
+            and (
+                template.startswith("cannot parse %s")
+                or (record.name == "raksa.core.recon" and template.startswith("syntax error in %s"))
+            )
+        ):
+            # Read the name from the log arguments, not from the formatted
+            # text: a file name may contain spaces.
+            self._note_unchecked(str(record.args[0]))
 
     def _note_unchecked(self, name: str) -> None:
-        name = name.rstrip(":")
         if name.endswith(".py") and name not in self.unchecked:
             self.unchecked.append(name)
 

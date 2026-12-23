@@ -196,6 +196,20 @@ def test_a_python_file_with_a_syntax_error_is_named_and_exits_two(
     assert "No dangerous calls found." not in result.stdout
 
 
+def test_a_python_file_with_spaces_and_a_syntax_error_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "my bad.py"
+    target.write_text("def f(:\n    eval(input())\n")
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "my bad.py" in result.stdout
+    assert "my bad.py" in result.stderr
+
+
 def test_a_suffix_manifest_runs_the_dependency_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
