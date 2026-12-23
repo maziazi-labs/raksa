@@ -9,7 +9,9 @@ your code while you write it:
   whether every package a manifest names exists on PyPI.
 
 A static finding is a hint, not a verdict. The text says "possible" until the
-sandbox confirms it. Neither tool changes a file, runs your code or calls an LLM.
+sandbox confirms it. Neither tool changes a file in your project, runs your code
+or calls an LLM. `raksa_check_dependencies` does write a small lookup cache
+(`pypi.json`) in your user cache directory.
 
 The examples below pin Raksa to commit
 `507d885f3bd00ad169db71392e75886569f1b549`, which is the first version on
@@ -25,7 +27,7 @@ to read. The server resolves that directory once at startup.
 | Tool | Reads | Network calls |
 | --- | --- | --- |
 | `raksa_scan_file` | One Python file or a directory of Python files inside the workspace | None |
-| `raksa_check_dependencies` | `requirements.txt`, `pyproject.toml` or a directory holding them, inside the workspace | HTTPS GET to `https://pypi.org/pypi/{name}/json`, cached locally for 24 hours |
+| `raksa_check_dependencies` | `requirements.txt`, `pyproject.toml` or a directory holding them, inside the workspace | HTTPS GET to `https://pypi.org/pypi/{name}/json`, cached in the user cache directory (24 hours for found packages, 1 hour for 404s and 15 minutes for offline results) |
 
 Both tools resolve the requested path, including symlinks, and refuse any path
 that leaves the workspace before opening a file. Error messages tell the agent
@@ -33,9 +35,9 @@ what to pass instead and never echo file content. Nothing but the MCP protocol
 goes to stdout; logs go to stderr.
 
 `raksa_check_dependencies` is the only tool that uses the network. A confirmed
-HTTP 404 marks a package as hallucinated; when PyPI cannot be reached, the
-package is reported as `UNVERIFIED_OFFLINE`, never as missing. If a dependency
-is not on PyPI, it is `SKIPPED_NON_PYPI`.
+HTTP 404 marks a package as `HALLUCINATED_404`; when PyPI cannot be reached,
+the package is reported as `UNVERIFIED_OFFLINE`, never as missing. An editable,
+VCS, URL or local entry cannot be looked up on PyPI and is `SKIPPED_NON_PYPI`.
 
 ## Claude Code 2.1.220
 
@@ -143,9 +145,10 @@ with a path such as `app/main.py` and `raksa_check_dependencies` with
 
 ## Troubleshooting
 
-- **"path is outside the workspace"** — pass a relative path inside the
-  `--workspace` directory, or restart the editor after changing `--workspace`.
-  The boundary is resolved once when the server starts.
+- **"is outside the workspace"** — the full error is
+  `<path> is outside the workspace <root>. Pass a path inside the workspace.`.
+  Pass a relative path inside the `--workspace` directory, or restart the editor
+  after changing `--workspace`. The boundary is resolved once when the server starts.
 - **`uvx: command not found`** — install `uv` and open a new terminal so the
   editor's environment sees it.
 - **No tools appear** — check the editor's MCP output for stderr from the
