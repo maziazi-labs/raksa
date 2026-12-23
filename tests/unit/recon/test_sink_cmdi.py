@@ -65,6 +65,56 @@ def test_exec_with_an_influenceable_argument_is_a_sink() -> None:
     assert _calls(sinks) == ["exec(user_input)"]
 
 
+def test_subprocess_getoutput_is_a_sink() -> None:
+    """`getoutput` runs its command through a shell without asking for one."""
+    sinks = _sinks("import subprocess\n\nsubprocess.getoutput(user_input)\n")
+    assert _calls(sinks) == ["subprocess.getoutput(user_input)"]
+
+
+def test_subprocess_getstatusoutput_is_a_sink() -> None:
+    sinks = _sinks("import subprocess\n\nsubprocess.getstatusoutput(user_input)\n")
+    assert _calls(sinks) == ["subprocess.getstatusoutput(user_input)"]
+
+
+def test_the_asyncio_subprocess_module_is_resolved() -> None:
+    sinks = _sinks(
+        "import asyncio.subprocess\n\nasyncio.subprocess.create_subprocess_shell(user_input)\n"
+    )
+    assert _calls(sinks) == ["asyncio.subprocess.create_subprocess_shell(user_input)"]
+
+
+def test_an_import_of_the_asyncio_subprocess_call_is_resolved() -> None:
+    sinks = _sinks(
+        "from asyncio.subprocess import create_subprocess_shell\n"
+        "\n"
+        "create_subprocess_shell(user_input)\n"
+    )
+    assert _calls(sinks) == ["create_subprocess_shell(user_input)"]
+
+
+# --- the command as a keyword argument ----------------------------------------
+
+
+def test_os_system_with_a_keyword_command_is_a_sink() -> None:
+    sinks = _sinks("import os\n\nos.system(command=user_input)\n")
+    assert _calls(sinks) == ["os.system(command=user_input)"]
+
+
+def test_os_popen_with_a_keyword_command_is_a_sink() -> None:
+    sinks = _sinks("import os\n\nos.popen(cmd=user_input)\n")
+    assert _calls(sinks) == ["os.popen(cmd=user_input)"]
+
+
+def test_asyncio_create_subprocess_shell_with_a_keyword_command_is_a_sink() -> None:
+    sinks = _sinks("import asyncio\n\nasyncio.create_subprocess_shell(cmd=user_input)\n")
+    assert _calls(sinks) == ["asyncio.create_subprocess_shell(cmd=user_input)"]
+
+
+def test_subprocess_with_a_keyword_command_is_a_sink() -> None:
+    sinks = _sinks("import subprocess\n\nsubprocess.run(args=user_input, shell=True)\n")
+    assert _calls(sinks) == ["subprocess.run(args=user_input, shell=True)"]
+
+
 # --- the forms that are not sinks ---------------------------------------------
 
 
@@ -111,6 +161,28 @@ def test_a_method_named_system_on_another_object_is_not_a_sink() -> None:
     assert sinks == []
 
 
+def test_a_module_the_file_does_not_import_is_not_a_sink() -> None:
+    """A name that is not an import never reaches the standard library."""
+    sinks = _sinks("def f(os: str) -> None:\n    os.system(user_input)\n")
+    assert sinks == []
+
+
+def test_a_relative_import_is_not_a_sink() -> None:
+    """A relative import names a module of the package, not the standard library."""
+    sinks = _sinks("from .os import system\n\nsystem(user_input)\n")
+    assert sinks == []
+
+
+def test_a_relative_import_of_subprocess_is_not_a_sink() -> None:
+    sinks = _sinks("from .subprocess import run\n\nrun(user_input, shell=True)\n")
+    assert sinks == []
+
+
+def test_a_relative_import_of_a_builtin_is_not_a_sink() -> None:
+    sinks = _sinks("from . import eval\n\neval(user_input)\n")
+    assert sinks == []
+
+
 # --- the arguments that carry influence ---------------------------------------
 
 
@@ -127,6 +199,12 @@ def test_a_concatenated_command_is_a_sink() -> None:
 def test_a_command_read_from_a_call_is_a_sink() -> None:
     sinks = _sinks("import os\n\nos.system(build_command())\n")
     assert _calls(sinks) == ["os.system(build_command())"]
+
+
+def test_a_format_spec_that_carries_input_is_a_sink() -> None:
+    """The format spec of an f-string is part of the command."""
+    sinks = _sinks("import os\n\nos.system(f\"{'ls':{user_input}}\")\n")
+    assert len(sinks) == 1
 
 
 # --- import aliases -----------------------------------------------------------

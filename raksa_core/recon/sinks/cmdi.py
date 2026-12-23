@@ -7,7 +7,9 @@ neither is `subprocess.run(["ls", name])`, whose argument list never reaches
 a shell.
 
 Import aliases are resolved before a call is judged, so `import subprocess as
-sp` and `from os import system` are found under the names the code uses.
+sp` and `from os import system` are found under the names the code uses. A
+module that the file does not import is never a sink, and a relative import
+names a module of the package under test, never a standard library module.
 
 The known limits: a command stored in a module-level constant is reported as a
 sink even when the constant never changes, a local name that shadows an
@@ -26,11 +28,22 @@ __all__ = ["find_cmdi_sinks"]
 #: The vulnerability class every finding of this module carries.
 VULN_CLASS: Final = "cmdi"
 
-# Calls that always hand their argument to a shell.
-_SHELL_SINKS: Final = frozenset({"asyncio.create_subprocess_shell", "os.popen", "os.system"})
+# Calls that always hand their argument to a shell, with the names their
+# command argument can carry.
+_SHELL_SINKS: Final = {
+    "asyncio.create_subprocess_shell": ("cmd",),
+    "asyncio.subprocess.create_subprocess_shell": ("cmd",),
+    "os.popen": ("cmd",),
+    "os.system": ("command",),
+    "subprocess.getoutput": (),
+    "subprocess.getstatusoutput": (),
+}
 
 # Calls that execute their argument as Python code.
-_CODE_SINKS: Final = frozenset({"builtins.eval", "builtins.exec", "eval", "exec"})
+_CODE_SINKS: Final = frozenset({"eval", "exec"})
+
+# The same calls, reached through the builtins module.
+_BUILTINS_SINKS: Final = frozenset({"builtins.eval", "builtins.exec"})
 
 # The module whose calls reach a shell only when they ask for one.
 _SUBPROCESS_MODULE: Final = "subprocess"
@@ -42,16 +55,19 @@ def find_cmdi_sinks(file: str, tree: ast.AST) -> list[SinkInfo]:
     The caller parses the file, so a scan parses every file once and shares the
     tree between the sink finders.
     """
-    finder = _SinkFinder(file, _collect_aliases(tree))
+    collector = _AliasCollector()
+    collector.visit(tree)
+    finder = _SinkFinder(file, collector.aliases, collector.modules)
     finder.visit(tree)
     return finder.sinks
 
 
 class _AliasCollector(ast.NodeVisitor):
-    """Map every name an import binds to the dotted path it refers to."""
+    """Map every name an import binds, and the modules a file imports."""
 
     def __init__(self) -> None:
         self.aliases: dict[str, str] = {}
+        self.modules: set[str] = set()
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -61,10 +77,17 @@ class _AliasCollector(ast.NodeVisitor):
                 # `import a.b` binds the top-level package name.
                 root = alias.name.split(".")[0]
                 self.aliases[root] = root
+            self.modules.add(alias.name.split(".")[0])
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
+        if node.level > 0:
+            # A relative import names a module of the package under test, so
+            # it never matches a standard library module.
+            module = f"{'.' * node.level}{module}"
+        elif module:
+            self.modules.add(module.split(".")[0])
         for alias in node.names:
             if alias.name == "*":
                 continue
@@ -76,9 +99,10 @@ class _AliasCollector(ast.NodeVisitor):
 class _SinkFinder(ast.NodeVisitor):
     """Collect the command injection sinks of one file."""
 
-    def __init__(self, file: str, aliases: dict[str, str]) -> None:
+    def __init__(self, file: str, aliases: dict[str, str], modules: set[str]) -> None:
         self.file = file
         self.aliases = aliases
+        self.modules = modules
         self._found: list[tuple[int, int, SinkInfo]] = []
         self._functions: list[str] = []
 
@@ -99,7 +123,7 @@ class _SinkFinder(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         path = _dotted_path(node.func)
-        if path is not None and _is_sink(_resolve(path, self.aliases), node):
+        if path is not None and _is_sink(_resolve(path, self.aliases), node, self.modules):
             self._found.append(
                 (
                     node.lineno,
@@ -114,13 +138,6 @@ class _SinkFinder(ast.NodeVisitor):
                 )
             )
         self.generic_visit(node)
-
-
-def _collect_aliases(tree: ast.AST) -> dict[str, str]:
-    """Return the names the imports of a file bind, and what they refer to."""
-    collector = _AliasCollector()
-    collector.visit(tree)
-    return collector.aliases
 
 
 def _dotted_path(node: ast.expr) -> str | None:
@@ -143,17 +160,30 @@ def _resolve(path: str, aliases: dict[str, str]) -> str:
     return f"{root}.{tail}" if tail else root
 
 
-def _is_sink(resolved: str, call: ast.Call) -> bool:
+def _is_sink(resolved: str, call: ast.Call, modules: set[str]) -> bool:
     """Say whether a call hands an influenceable string to a shell or to Python."""
-    if resolved in _SHELL_SINKS or resolved in _CODE_SINKS:
+    if resolved in _CODE_SINKS:
         command = _first_argument(call)
+    elif resolved in _BUILTINS_SINKS:
+        if not _is_imported(resolved, modules):
+            return False
+        command = _first_argument(call)
+    elif resolved in _SHELL_SINKS:
+        if not _is_imported(resolved, modules):
+            return False
+        command = _first_argument(call, *_SHELL_SINKS[resolved])
     elif resolved.startswith(f"{_SUBPROCESS_MODULE}."):
-        if not _uses_shell(call):
+        if not _is_imported(resolved, modules) or not _uses_shell(call):
             return False
         command = _first_argument(call, "args")
     else:
         return False
     return command is not None and _is_influenceable(command)
+
+
+def _is_imported(resolved: str, modules: set[str]) -> bool:
+    """Say whether the file imported the module a resolved path starts with."""
+    return resolved.partition(".")[0] in modules
 
 
 def _first_argument(call: ast.Call, *names: str) -> ast.expr | None:
@@ -204,5 +234,6 @@ def _is_constant(node: ast.expr) -> bool:
     if isinstance(node, ast.JoinedStr):
         return all(_is_constant(value) for value in node.values)
     if isinstance(node, ast.FormattedValue):
-        return _is_constant(node.value)
+        spec = node.format_spec
+        return _is_constant(node.value) and (spec is None or _is_constant(spec))
     return False
