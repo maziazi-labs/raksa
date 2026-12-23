@@ -4,13 +4,28 @@ A command that is not implemented yet exits with DEGRADED. A security gate must
 never report success for a check it did not run.
 """
 
+from __future__ import annotations
+
+import asyncio
+import logging
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
 
-from raksa_cli.exit_codes import DEGRADED
+from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
+from raksa_cli.render import render_check, render_check_json
 from raksa_core import __version__
+from raksa_core.ast_recon import check_dependencies as _check_dependencies
+from raksa_core.ast_recon import scan_bundle
+from raksa_core.deps.manifest import ManifestError
+from raksa_core.loader import LoaderError, load_target
+from raksa_core.logging import get_logger
+from raksa_core.schemas import StaticScanResult
+
+LOGGER = get_logger("core.recon")
+
+_MANIFEST_NAMES = frozenset({"pyproject.toml", "requirements.txt"})
 
 app = typer.Typer(
     name="raksa",
@@ -18,6 +33,20 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+
+class _TraceWatcher(logging.Handler):
+    """Notice when a recon part reported a failure in the trace."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.failed = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # Syntax warnings are findings from a part that did run; only a part
+        # failure means a check did not run.
+        if record.getMessage().startswith("recon part "):
+            self.failed = True
 
 
 def _not_implemented(command: str) -> NoReturn:
@@ -34,10 +63,52 @@ def version() -> None:
 @app.command()
 def check(
     path: Annotated[Path, typer.Argument(exists=True, help="File or directory to check.")],
-    fast: Annotated[bool, typer.Option("--fast", help="Static checks only.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    fast: Annotated[
+        bool,
+        typer.Option("--fast", hidden=True, help="Deprecated: check is already fast."),
+    ] = False,
 ) -> None:
-    """Run the fast static checks (Flow 1)."""
-    _not_implemented("check")
+    """Run the fast, read-only static checks (Flow 1)."""
+    scan = StaticScanResult()
+    trace = _TraceWatcher()
+    if not _is_manifest(path):
+        try:
+            bundle = load_target(path)
+        except (LoaderError, OSError, ValueError) as error:
+            typer.echo(f"raksa check: {error}", err=True)
+            raise typer.Exit(DEGRADED) from None
+        LOGGER.addHandler(trace)
+        try:
+            scan = scan_bundle(bundle)
+        finally:
+            LOGGER.removeHandler(trace)
+
+    manifest = path if path.is_dir() or _is_manifest(path) else path.parent
+    try:
+        dependencies = asyncio.run(_check_dependencies(manifest))
+    except (ManifestError, OSError, ValueError) as error:
+        typer.echo(f"raksa check: dependency check failed: {error}", err=True)
+        raise typer.Exit(DEGRADED) from None
+
+    typer.echo(
+        render_check_json(scan, dependencies) if json_output else render_check(scan, dependencies)
+    )
+
+    statuses = {item.status for item in dependencies.packages}
+    if trace.failed or "UNVERIFIED_OFFLINE" in statuses:
+        raise typer.Exit(DEGRADED)
+    if scan.dangerous_sinks or scan.bandit_findings or "HALLUCINATED_404" in statuses:
+        raise typer.Exit(BLOCK)
+    raise typer.Exit(PASS)
+
+
+def _is_manifest(path: Path) -> bool:
+    """Say whether a path is a dependency manifest itself."""
+    return path.is_file() and (
+        path.name in _MANIFEST_NAMES
+        or (path.name.startswith("requirements-") and path.suffix == ".txt")
+    )
 
 
 @app.command()
