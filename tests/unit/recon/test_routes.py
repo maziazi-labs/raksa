@@ -1,6 +1,8 @@
 """Route extraction resolves prefixes across files and never drops a route."""
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from raksa_core.recon.routes import extract_routes
 from raksa_core.schemas import EndpointInfo
@@ -8,6 +10,27 @@ from raksa_core.schemas import EndpointInfo
 
 def _by_path(endpoints: list[EndpointInfo]) -> dict[str, EndpointInfo]:
     return {endpoint.path: endpoint for endpoint in endpoints}
+
+
+@contextmanager
+def _captured_recon_logs() -> Iterator[list[logging.LogRecord]]:
+    """Capture the recon logger directly: another test may set propagate=False."""
+    logger = logging.getLogger("raksa.core.recon")
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Capture()
+    logger.addHandler(handler)
+    previous_level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
 
 
 def test_every_http_decorator_is_recognised() -> None:
@@ -182,23 +205,8 @@ app = FastAPI()
 def ok() -> None: ...
 """,
     }
-    # The logger is captured directly: another test may have set propagate=False.
-    logger = logging.getLogger("raksa.core.recon")
-    records: list[logging.LogRecord] = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _Capture()
-    logger.addHandler(handler)
-    previous_level = logger.level
-    logger.setLevel(logging.WARNING)
-    try:
+    with _captured_recon_logs() as records:
         endpoints = extract_routes(files)
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(previous_level)
     assert [e.path for e in endpoints] == ["/ok"]
     assert any("broken.py" in record.getMessage() for record in records)
     assert any("line 2" in record.getMessage() for record in records)
@@ -206,3 +214,127 @@ def ok() -> None: ...
 
 def test_an_empty_bundle_returns_no_endpoints() -> None:
     assert extract_routes({"main.py": "x = 1\n"}) == []
+
+
+def test_include_router_resolves_a_dotted_child_and_an_import_alias() -> None:
+    files = {
+        "users.py": """
+from fastapi import APIRouter
+
+router = APIRouter(prefix="/users")
+
+@router.get("/")
+def list_users() -> None: ...
+""",
+        "main.py": """
+import users
+from fastapi import FastAPI
+from users import router as users_router
+
+app = FastAPI()
+app.include_router(users_router, prefix="/api")
+app.include_router(users.router, prefix="/v2")
+""",
+    }
+    endpoints = _by_path(extract_routes(files))
+    assert set(endpoints) == {"/api/users/", "/v2/users/"}
+
+
+def test_missing_methods_default_to_get() -> None:
+    files = {
+        "main.py": """
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.api_route("/no-methods")
+def no_methods() -> None: ...
+
+async def other() -> None: ...
+
+app.add_api_route("/added-no-methods", other)
+""",
+    }
+    endpoints = extract_routes(files)
+    assert {e.path: e.method for e in endpoints} == {
+        "/no-methods": "GET",
+        "/added-no-methods": "GET",
+    }
+
+
+def test_non_constant_methods_are_dynamic_and_warned() -> None:
+    files = {
+        "main.py": """
+from fastapi import FastAPI
+
+app = FastAPI()
+METHODS = ["POST"]
+
+@app.api_route("/x", methods=METHODS)
+def x() -> None: ...
+""",
+    }
+    with _captured_recon_logs() as records:
+        endpoints = extract_routes(files)
+    assert len(endpoints) == 1
+    assert endpoints[0].method == "<dynamic>"
+    assert any("main.py" in record.getMessage() for record in records)
+
+
+def test_path_and_endpoint_keywords_are_read() -> None:
+    files = {
+        "main.py": """
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get(path="/keyword")
+def keyword_route() -> None: ...
+
+async def handler() -> None: ...
+
+app.add_api_route(path="/kw-added", endpoint=handler, methods=["POST"])
+""",
+    }
+    endpoints = _by_path(extract_routes(files))
+    assert set(endpoints) == {"/keyword", "/kw-added"}
+    assert endpoints["/kw-added"].method == "POST"
+    assert endpoints["/kw-added"].handler == "handler"
+
+
+def test_methods_are_uppercased() -> None:
+    files = {
+        "main.py": """
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.api_route("/x", methods=["get", "POST"])
+def x() -> None: ...
+""",
+    }
+    endpoints = extract_routes(files)
+    assert [e.method for e in endpoints] == ["GET", "POST"]
+
+
+def test_request_and_dependency_parameters_are_not_route_params() -> None:
+    files = {
+        "main.py": """
+from fastapi import Depends, FastAPI, Request
+from typing import Annotated
+
+app = FastAPI()
+
+def get_token() -> str: ...
+
+@app.get("/me")
+def me(
+    request: Request,
+    token: str = Depends(get_token),
+    page: Annotated[int, Depends(get_token)] = 1,
+    q: str = "",
+) -> None: ...
+""",
+    }
+    endpoints = extract_routes(files)
+    assert endpoints[0].params == ["q"]
