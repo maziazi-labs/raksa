@@ -50,13 +50,15 @@ class FixtureSpec(Contract):
     @field_validator("tenant_a_headers", "tenant_b_headers", mode="before")
     @classmethod
     def _stringify_headers(cls, value: Any) -> Any:
-        """YAML turns unquoted values into numbers; a null value is rejected."""
+        """YAML turns unquoted values into numbers; null and nested values are rejected."""
         if not isinstance(value, dict):
             return value
         result: dict[str, str] = {}
         for key, item in value.items():
             if item is None:
                 raise ValueError(f"{key} must not be null")
+            if isinstance(item, (dict, list, set, tuple)):
+                raise ValueError(f"{key} must be a scalar header value")
             result[str(key)] = "true" if item is True else "false" if item is False else str(item)
         return result
 
@@ -115,7 +117,10 @@ def load_fixture(path: Path | str) -> Fixture:
         raise FixtureError(str(exc)) from None
     if bundle.entry_file != APP_FILENAME:
         raise FixtureError(f"the entry file of fixture {spec.id!r} must be {APP_FILENAME!r}")
-    return Fixture(spec=spec, bundle=bundle.model_copy(update={"fixture_id": spec.id}))
+    # fixture.yaml carries expected_verdict and the attack plan: never part of the source bundle.
+    files = {name: content for name, content in bundle.files.items() if name != FIXTURE_FILENAME}
+    bundle = bundle.model_copy(update={"files": files, "fixture_id": spec.id})
+    return Fixture(spec=spec, bundle=bundle)
 
 
 def list_fixtures(root: Path | str = DEFAULT_FIXTURES_DIR) -> list[Fixture]:

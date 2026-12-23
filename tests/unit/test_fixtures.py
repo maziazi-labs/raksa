@@ -100,7 +100,7 @@ def test_a_fixture_is_validated_and_becomes_a_bundle_with_fixture_id(tmp_path: P
         method="GET", path="/invoices/1", headers=TENANT_A_HEADERS
     )
     assert fixture.bundle.entry_file == "app.py"
-    assert fixture.bundle.files["app.py"] == APP_SOURCE
+    assert fixture.bundle.files == {"app.py": APP_SOURCE}
     assert fixture.bundle.fixture_id == "idor-invoice"
 
 
@@ -150,6 +150,8 @@ def test_list_fixtures_loads_every_directory_in_the_real_fixtures_root() -> None
         ("attack_plan", {}),
         ("smoke_requests", []),
         ("tenant_a_headers", {"Authorization": None}),
+        ("tenant_a_headers", {"Authorization": ["fake-tenant-a-token"]}),
+        ("tenant_b_headers", {"Authorization": {"token": "fake-tenant-b-token"}}),
         ("unexpected_field", "nope"),
     ],
 )
