@@ -337,6 +337,23 @@ def test_a_target_that_exits_with_zero_is_still_a_boot_failure(tmp_path: Path) -
     }
 
 
+def test_a_target_that_exits_without_a_code_still_says_something(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import sys\n\nsys.exit()\n", encoding="utf-8")
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {
+        "error": "SystemExit",
+        "message": "the target exited without a code",
+    }
+
+
+def test_an_exception_without_a_message_still_says_something(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("raise RuntimeError\n", encoding="utf-8")
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {"error": "RuntimeError", "message": "(no message)"}
+
+
 def test_an_entry_that_starts_in_the_root_of_the_target_boots(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text(FAILING_SOURCE, encoding="utf-8")
     result = _run_boot(tmp_path, "./app.py")

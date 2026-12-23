@@ -111,8 +111,12 @@ def failure_of(exc: BaseException) -> BootError:
     """
     if isinstance(exc, BootError):
         return exc
-    if isinstance(exc, SystemExit) and isinstance(exc.code, int):
-        return BootError("SystemExit", f"the target exited with the code {exc.code}")
+    if isinstance(exc, SystemExit):
+        if exc.code is None:
+            return BootError("SystemExit", "the target exited without a code")
+        if isinstance(exc.code, int):
+            return BootError("SystemExit", f"the target exited with the code {exc.code}")
+        return BootError("SystemExit", short_message(str(exc.code)))
     return BootError(type(exc).__name__, short_message(str(exc)))
 
 
@@ -202,6 +206,8 @@ class BootApp:
 def short_message(message: str) -> str:
     """A message short enough for a report, and on one line."""
     text = " ".join(message.split())
+    if not text:
+        return "(no message)"
     if len(text) > MESSAGE_LIMIT:
         text = text[:MESSAGE_LIMIT] + "..."
     return text
