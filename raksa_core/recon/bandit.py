@@ -146,6 +146,10 @@ def _write_bundle(files: Mapping[str, str], root: Path) -> dict[str, Path]:
             # Two keys of the bundle can fight over one path, and a name can
             # be too long for the file system.
             raise BanditScanError(f"{name!r} cannot be written: {exc.strerror}") from exc
+        except UnicodeError as exc:
+            # The content of a file can hold a character that no file system
+            # accepts. The character itself stays out of the message.
+            raise BanditScanError(f"{name!r} cannot be written as UTF-8") from exc
         written[name] = path
     return written
 
@@ -186,9 +190,20 @@ def _run_bandit(written: Mapping[str, Path]) -> list[_Finding]:
     manager.run_tests()
     skipped = manager.get_skipped()
     if skipped:
-        names = ", ".join(str(name) for name, _ in skipped)
+        names = ", ".join(_bundle_key(str(name), written) for name, _ in skipped)
         raise BanditScanError(f"bandit could not scan {names}")
     return cast("list[_Finding]", manager.get_issue_list())
+
+
+def _bundle_key(fname: str, written: Mapping[str, Path]) -> str:
+    """The bundle key of a file Bandit worked on.
+
+    Bandit only knows the path it was given, which is a path in the
+    temporary directory. The caller gets the key of the bundle instead, so
+    the path of the scan never reaches a report.
+    """
+    known = {str(path): name for name, path in written.items()}
+    return known.get(fname, fname)
 
 
 def _to_findings(issues: Iterable[_Finding], written: Mapping[str, Path]) -> list[BanditFinding]:

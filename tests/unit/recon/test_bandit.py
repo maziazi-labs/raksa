@@ -133,6 +133,20 @@ def test_a_file_with_a_syntax_error_fails_the_scan() -> None:
         scan_bandit(_bundle(files))
 
 
+def test_the_error_names_the_bundle_key_and_not_the_temporary_path() -> None:
+    files = {"app/broken.py": "def run(:\n"}
+    with pytest.raises(BanditScanError) as error:
+        scan_bandit(_bundle(files, entry="app/broken.py"))
+    assert "app/broken.py" in str(error.value)
+    assert "raksa-bandit" not in str(error.value)
+
+
+def test_a_file_with_a_character_that_cannot_be_written_fails_the_scan() -> None:
+    files = {"app/main.py": "value = '\ud800'\n"}
+    with pytest.raises(BanditScanError, match="cannot be written as UTF-8"):
+        scan_bandit(_bundle(files))
+
+
 def test_the_temporary_directory_of_the_scan_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
