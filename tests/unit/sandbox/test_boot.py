@@ -22,6 +22,7 @@ from raksa_core.sandbox import _raksa_boot as boot
 BOOT_SCRIPT = Path(__file__).resolve().parents[3] / "raksa_core" / "sandbox" / "_raksa_boot.py"
 
 HEALTH_URL = "/__raksa_health"
+"""The path of the shared contract, written out: the constant must not move."""
 
 APP_SOURCE = """
 from fastapi import FastAPI, Request
