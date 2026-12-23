@@ -103,11 +103,13 @@ def cap_verdict(
 ) -> tuple[Verdict, str | None]:
     """Return the verdict and review reason allowed by the baseline.
 
-    A run with no promoted smoke request cannot claim a live verdict. An
-    ``ERROR_DEGRADED`` result stays degraded: a check that did not run is never
-    promoted to a human review of behaviour.
+    A run with no promoted smoke request cannot claim that the app still works,
+    so ``PATCHED_VERIFIED`` and ``PASS_NO_EXPLOIT_CONFIRMED`` are capped. A
+    confirmed exploit is proved by a captured canary, not by the baseline, so
+    ``BLOCKED_EXPLOIT_CONFIRMED`` survives. ``ERROR_DEGRADED`` stays degraded:
+    a check that did not run is never promoted to a human review of behaviour.
     """
-    if baseline.promoted or verdict == "ERROR_DEGRADED":
+    if baseline.promoted or verdict not in ("PATCHED_VERIFIED", "PASS_NO_EXPLOIT_CONFIRMED"):
         return verdict, review_reason
     return "NEEDS_HUMAN_REVIEW", NO_BASELINE_SMOKE_TESTS
 
@@ -121,10 +123,9 @@ def response_shape(body: str) -> _Shape:
     cannot pass as stable.
     """
     try:
-        value = json.loads(body)
-    except (TypeError, ValueError):
+        return _json_shape(json.loads(body))
+    except (TypeError, ValueError, RecursionError):
         return ("text", body)
-    return _json_shape(value)
 
 
 def _json_shape(value: Any) -> _Shape:

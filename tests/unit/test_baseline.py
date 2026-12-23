@@ -176,14 +176,24 @@ async def test_llm_requests_are_used_when_no_curated_list_exists() -> None:
 
 @pytest.mark.parametrize(
     "verdict",
-    ["PASS_NO_EXPLOIT_CONFIRMED", "BLOCKED_EXPLOIT_CONFIRMED", "PATCHED_VERIFIED"],
+    ["PASS_NO_EXPLOIT_CONFIRMED", "PATCHED_VERIFIED"],
 )
-async def test_zero_promoted_requests_caps_live_verdicts(verdict: Verdict) -> None:
+async def test_zero_promoted_requests_caps_verdicts_that_claim_the_app_works(
+    verdict: Verdict,
+) -> None:
     """No baseline means no verdict that claims the app still worked."""
     session = _Session([_Reply(404, "not found"), _Reply(404, "not found")])
     result = await promote_smoke_requests(session, llm_smoke_requests=[_spec("/missing")])
 
     assert cap_verdict(verdict, result) == ("NEEDS_HUMAN_REVIEW", NO_BASELINE_SMOKE_TESTS)
+
+
+def test_a_confirmed_exploit_survives_without_a_baseline() -> None:
+    """A captured canary proves an exploit independently of the smoke baseline."""
+    assert cap_verdict("BLOCKED_EXPLOIT_CONFIRMED", BaselineResult()) == (
+        "BLOCKED_EXPLOIT_CONFIRMED",
+        None,
+    )
 
 
 def test_a_degraded_verdict_is_not_turned_into_needs_human_review() -> None:
@@ -204,13 +214,20 @@ def test_promoted_requests_leave_the_verdict_alone() -> None:
         "PATCHED_VERIFIED",
         "existing",
     )
-    assert cap_verdict("NEEDS_HUMAN_REVIEW", BaselineResult(), review_reason="other") == (
-        "NEEDS_HUMAN_REVIEW",
-        NO_BASELINE_SMOKE_TESTS,
-    )
 
 
 async def test_a_short_probe_result_fails_closed() -> None:
     session = _Session([_Reply(), _Reply()], drop_last=True)
     with pytest.raises(RuntimeError, match="baseline probe returned"):
         await promote_smoke_requests(session, llm_smoke_requests=[_spec()])
+
+
+async def test_a_deeply_nested_body_does_not_break_the_baseline() -> None:
+    """A body too deep for JSON parsing is handled as text, not as an exception."""
+    deep = "[" * 2000 + "]" * 2000
+    assert response_shape(deep) == ("text", deep)
+    session = _Session([_Reply(200, deep), _Reply(200, deep)])
+
+    result = await promote_smoke_requests(session, llm_smoke_requests=[_spec()])
+
+    assert len(result.promoted) == 1
