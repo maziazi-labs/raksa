@@ -185,15 +185,24 @@ class ScanBudget:
         so that the attempts do not eat each other's time: over the planned
         attempts each of them still owns its share of the time the patch phase
         started with.
+
+        No stage may be given more time than the scan has left, so the
+        allotment of every stage ends at the deadline of the scan.
         """
         share = STAGE_SHARES[stage]
         if stage in ("remediation", "verification") and self._attempt_window is not None:
-            return share / PATCH_PHASE_SHARE * self._attempt_window
-        return share * self.remaining_seconds
+            allotted = share / PATCH_PHASE_SHARE * self._attempt_window
+        else:
+            allotted = share * self.remaining_seconds
+        return min(allotted, self.remaining_seconds)
 
     def stage_deadline(self, stage: StageName) -> float:
-        """The monotonic time the stage must be finished by."""
-        return self._clock() + self.stage_allotment(stage)
+        """The monotonic time the stage must be finished by.
+
+        Never later than the deadline of the scan: a stage of a scan that is
+        already over its time has no time left at all.
+        """
+        return min(self._clock() + self.stage_allotment(stage), self._deadline)
 
     # --- LLM calls ---------------------------------------------------------
 
@@ -266,15 +275,24 @@ class ScanBudget:
         """Tell whether another patch attempt fits in the time that is left.
 
         False once the scan used every attempt it was allowed, or once the time
-        that is left is shorter than the window of one attempt. This is the
-        point where no further retry starts.
+        that is left no longer covers the window of one attempt plus the share
+        the ledger stage keeps for itself. This is the point where no further
+        retry starts.
         """
         if self.patch_attempts_left <= 0:
             return False
         if self.remaining_seconds <= 0:
             return False
         window = self.attempt_window_seconds or self._planned_attempt_window()
-        return self.remaining_seconds >= window
+        return self.remaining_seconds >= window + self._ledger_reserve_seconds()
+
+    def _ledger_reserve_seconds(self) -> float:
+        """The time kept aside for the ledger stage.
+
+        The ledger writes the record of the run for every outcome, so a patch
+        attempt may never use the time the ledger needs.
+        """
+        return STAGE_SHARES["ledger"] * self.remaining_seconds
 
     def _planned_attempt_window(self) -> float:
         """The window an attempt would get if it started now."""

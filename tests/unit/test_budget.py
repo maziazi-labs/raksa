@@ -153,10 +153,36 @@ def test_a_stage_has_its_own_deadline() -> None:
     clock = FakeClock()
     budget = _budget(clock)
 
-    deadline = budget.stage_deadline("recon")
-
     clock.advance(5)
-    assert budget.stage_deadline("recon") > deadline - 5
+
+    assert budget.stage_deadline("recon") == pytest.approx(
+        5 + STAGE_SHARES["recon"] * (TIMEOUT - 5)
+    )
+
+
+def test_no_stage_is_given_more_time_than_the_scan_has_left() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    budget.record_patch_attempt()
+
+    for elapsed in (0, 20, 59, 60, 75):
+        clock.now = elapsed
+        for stage in STAGE_SHARES:
+            assert budget.stage_deadline(stage) <= budget.deadline
+            assert budget.stage_allotment(stage) <= budget.remaining_seconds
+
+
+def test_a_stage_gets_nothing_after_the_scan_ran_out_of_time() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    budget.record_patch_attempt()
+    clock.advance(TIMEOUT + 15)
+
+    for stage in STAGE_SHARES:
+        assert budget.stage_allotment(stage) == 0
+        assert budget.stage_deadline(stage) <= budget.deadline
 
 
 def test_two_patch_attempts_with_a_fresh_sandbox_each_are_reserved() -> None:
@@ -199,6 +225,20 @@ def test_no_further_retry_starts_when_the_time_is_too_short() -> None:
 
     with pytest.raises(ScanTimeoutError):
         budget.record_patch_attempt()
+
+
+def test_a_patch_attempt_never_eats_the_time_the_ledger_needs() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    budget.record_patch_attempt()
+    # The time that is left still covers the window of one attempt, but not
+    # the window plus the share the ledger keeps for itself.
+    clock.advance(TIMEOUT - 18)
+
+    assert budget.remaining_seconds >= budget.attempt_window_seconds
+    assert not budget.can_start_patch_attempt()
+    assert budget.stage_allotment("ledger") > 0
 
 
 def test_the_scan_stops_after_the_allowed_patch_attempts() -> None:
