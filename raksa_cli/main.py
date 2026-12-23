@@ -34,7 +34,11 @@ app = typer.Typer(
 
 
 class _TraceWatcher(logging.Handler):
-    """Notice when a recon part failed or a Python file could not be parsed."""
+    """Notice when a recon part failed or a Python file could not be parsed.
+
+    Filenames come from the log arguments, so a name containing spaces is
+    reported whole.
+    """
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
