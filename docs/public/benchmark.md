@@ -28,16 +28,16 @@ process (after one warm-up), and prints the median (p50) and 95th percentile
 
 | Lines | Cold p50 (s) | Cold p95 (s) | Warm p50 (s) | Warm p95 (s) |
 | ---: | ---: | ---: | ---: | ---: |
-| 50 | 0.162 | 0.180 | 0.004 | 0.004 |
-| 500 | 0.184 | 0.206 | 0.022 | 0.024 |
-| 2000 | 0.254 | 0.264 | 0.086 | 0.116 |
+| 50 | 0.165 | 0.171 | 0.004 | 0.004 |
+| 500 | 0.185 | 0.196 | 0.023 | 0.028 |
+| 2000 | 0.251 | 0.279 | 0.082 | 0.094 |
 
 All cold p95 values are below 0.3 s, well inside the two-second budget. The
 warm numbers show that the check itself scales roughly linearly with file
 size; the cold numbers are dominated by interpreter start-up and imports. A
 single cold `uv run --no-sync raksa version` on the same machine measured
-0.215 s (one-off measurement, subject to noise) for a command that does no
-check at all, which is of the same order as the cold 50-line p50 of 0.162 s.
+0.165 s (one-off measurement, subject to noise) for a command that does no
+check at all, matching the cold 50-line p50 of 0.165 s.
 
 ## Regression guard
 
@@ -58,5 +58,6 @@ uv run pytest tests/unit/test_flow1_speed.py
 Start-up dominates the cold 50-line run, so importing the heavy recon modules
 lazily inside the `check` command would lower the smallest-file latency. That
 change is outside the write scope of this issue (it touches
-`raksa_cli/main.py`); the owner chose to publish the measurement and leave
-lazy imports as a follow-up. The two-second claim holds without it.
+`raksa_cli/main.py`); the owner chose to publish the measurement and track
+lazy imports in [#126](https://github.com/maziazi-labs/raksa/issues/126). The
+two-second claim holds without it.

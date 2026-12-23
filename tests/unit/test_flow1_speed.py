@@ -12,6 +12,7 @@ without interpreter and import start-up.
 from __future__ import annotations
 
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -36,7 +37,7 @@ _HEADER = "from fastapi import Depends, FastAPI\n\napp = FastAPI()\n"
 
 def make_source(lines: int) -> str:
     """Return a valid Python file of exactly `lines` lines."""
-    filler = [f"VALUE_{index} = {index}" for index in range(lines - len(_HEADER.splitlines()) - 1)]
+    filler = [f"VALUE_{index} = {index}" for index in range(lines - len(_HEADER.splitlines()))]
     return _HEADER + "\n".join(filler) + "\n"
 
 
@@ -88,6 +89,11 @@ def machine() -> str:
 
 
 @pytest.mark.parametrize("lines", SIZES)
+def test_generated_files_have_the_requested_line_count(lines: int) -> None:
+    assert len(make_source(lines).splitlines()) == lines
+
+
+@pytest.mark.parametrize("lines", SIZES)
 def test_a_warm_check_stays_well_inside_the_budget(lines: int) -> None:
     with tempfile.TemporaryDirectory(prefix="flow1-warm-") as directory:
         target = Path(directory) / f"app_{lines}.py"
@@ -98,6 +104,7 @@ def test_a_warm_check_stays_well_inside_the_budget(lines: int) -> None:
     assert statistics.median(durations) < WARM_LIMIT_SECONDS
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is required for cold process timing")
 @pytest.mark.parametrize("lines", (50, 2000))
 def test_a_cold_check_stays_well_inside_the_budget(lines: int) -> None:
     with tempfile.TemporaryDirectory(prefix="flow1-cold-") as directory:
