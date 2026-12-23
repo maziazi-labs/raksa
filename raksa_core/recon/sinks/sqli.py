@@ -142,6 +142,7 @@ class _Resolver:
 
     def __init__(self, envs: list[_Scope]) -> None:
         self.envs = envs
+        self._chains: dict[str, _Kind] = {}
 
     def classify(self, node: ast.expr, limit: int, seen: dict[str, int], depth: int) -> _Kind:
         """Say whether an expression carries a query that was built from strings.
@@ -171,6 +172,11 @@ class _Resolver:
                 return _Kind.BUILT if node.args or node.keywords else _Kind.CONSTANT
             return _Kind.UNKNOWN
         if isinstance(node, ast.Name):
+            chained = self._chains.get(node.id)
+            if chained is not None:
+                # The name is the one whose chain is being read: it holds the
+                # value it had before the binding that is read.
+                return chained
             return self.resolve(node.id, limit, seen, depth)
         return _Kind.UNKNOWN
 
@@ -185,7 +191,7 @@ class _Resolver:
         bindings = self._bindings(name, limit)
         if bindings is None:
             return _Kind.UNKNOWN
-        return self._binding(bindings, len(bindings) - 1, seen | {name: limit}, depth + 1)
+        return self._chain(name, bindings, seen | {name: limit}, depth + 1)
 
     def _bindings(self, name: str, limit: int) -> list[tuple[int, ast.expr, str]] | None:
         """The bindings of a name that are visible at a line, in order."""
@@ -198,28 +204,61 @@ class _Resolver:
                 return visible
         return None
 
-    def _binding(
+    def _chain(
         self,
+        name: str,
         bindings: list[tuple[int, ast.expr, str]],
-        index: int,
         seen: dict[str, int],
         depth: int,
     ) -> _Kind:
-        """Say what one binding of a name says about the query it carries."""
-        line, value, kind = bindings[index]
-        if kind == _SUBSTITUTED:
-            # `query %= user_id` always substitutes a value into the query.
-            return _Kind.BUILT
-        own = self.classify(value, line - 1, seen, depth + 1)
-        if kind == _PLAIN:
-            return own
-        # `query += ...` builds on the value the name held before it.
-        if index == 0:
-            return _Kind.BUILT if own is not _Kind.CONSTANT else _Kind.UNKNOWN
-        previous = self._binding(bindings, index - 1, seen, depth + 1)
-        if previous is _Kind.CONSTANT and own is _Kind.CONSTANT:
-            return _Kind.CONSTANT
-        return _Kind.BUILT
+        """Say what the whole chain of bindings of a name carries.
+
+        The bindings are read one after the other, so the length of the chain
+        costs no depth: a query that is written over hundreds of lines is
+        read as well as a query that is written over two.
+        """
+        result = _Kind.UNKNOWN
+        first = True
+        for line, value, kind in bindings:
+            own = self._read(name, result, value, line, seen, depth)
+            if kind == _SUBSTITUTED:
+                # `query %= user_id` always substitutes a value into the query.
+                return _Kind.BUILT
+            if kind == _ADDED:
+                # `query += ...` builds on the value the name held before it.
+                if first:
+                    # Nothing was held before it, so the query is unknown.
+                    result = _Kind.UNKNOWN if own is _Kind.CONSTANT else _Kind.BUILT
+                else:
+                    result = (
+                        _Kind.CONSTANT
+                        if result is _Kind.CONSTANT and own is _Kind.CONSTANT
+                        else _Kind.BUILT
+                    )
+            else:
+                result = own
+            first = False
+        return result
+
+    def _read(
+        self,
+        name: str,
+        held: _Kind,
+        value: ast.expr,
+        line: int,
+        seen: dict[str, int],
+        depth: int,
+    ) -> _Kind:
+        """Say what the value of one binding carries, with the name held open."""
+        previous = self._chains.get(name)
+        self._chains[name] = held
+        try:
+            return self.classify(value, line - 1, seen, depth)
+        finally:
+            if previous is None:
+                self._chains.pop(name, None)
+            else:
+                self._chains[name] = previous
 
 
 # --- the variables of a scope -------------------------------------------------

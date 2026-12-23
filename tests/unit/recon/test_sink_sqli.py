@@ -147,6 +147,18 @@ def test_a_query_grown_by_two_constant_additions_is_followed() -> None:
     assert sinks[0].line == 5
 
 
+def test_a_query_grown_by_a_long_chain_of_additions_is_followed() -> None:
+    """A chain of additions of any length keeps the query that was built."""
+    source = (
+        'def handler(cursor, user_id):\n    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+    )
+    source += "".join(f'    query += " AND c{index} = 1"\n' for index in range(20))
+    source += "    cursor.execute(query)\n"
+    sinks = _sinks(source)
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 23
+
+
 # --- the forms that are not sinks ---------------------------------------------
 
 
@@ -220,6 +232,22 @@ def test_a_query_that_reads_itself_is_not_a_sink() -> None:
     assert sinks == []
 
 
+def test_a_long_chain_of_constant_additions_is_not_a_sink() -> None:
+    """A chain of constants is a constant query, however long the chain is."""
+    source = 'def handler(cursor):\n    query = "SELECT * FROM users"\n'
+    source += "".join(f'    query += " AND c{index} = 1"\n' for index in range(20))
+    source += "    cursor.execute(query)\n"
+    assert _sinks(source) == []
+
+
+def test_a_long_chain_that_reads_itself_is_not_a_sink() -> None:
+    """A query that reads itself over many lines stays the constant it was."""
+    source = 'def handler(cursor):\n    query = "SELECT * FROM users"\n'
+    source += "".join(f'    query = query + " AND c{index} = 1"\n' for index in range(8))
+    source += "    cursor.execute(query)\n"
+    assert _sinks(source) == []
+
+
 def test_a_query_that_reads_itself_with_a_value_is_a_sink() -> None:
     sinks = _sinks(
         "def handler(cursor, user_id):\n"
@@ -229,3 +257,15 @@ def test_a_query_that_reads_itself_with_a_value_is_a_sink() -> None:
     )
     assert _calls(sinks) == ["cursor.execute(query)"]
     assert sinks[0].line == 4
+
+
+def test_a_long_chain_that_reads_itself_is_a_sink_when_it_was_built() -> None:
+    """A chain that reads itself keeps the query that was built at its start."""
+    source = (
+        'def handler(cursor, user_id):\n    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+    )
+    source += "".join(f'    query = query + " AND c{index} = 1"\n' for index in range(8))
+    source += "    cursor.execute(query)\n"
+    sinks = _sinks(source)
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 11
