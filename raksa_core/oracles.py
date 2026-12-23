@@ -7,6 +7,7 @@ import binascii
 import html
 import re
 from collections.abc import Iterator, Sequence
+from functools import lru_cache
 from typing import Final
 from urllib.parse import quote, unquote
 
@@ -145,6 +146,7 @@ def _decode_base64(text: str) -> str:
     return "\n".join(decoded)
 
 
+@lru_cache(maxsize=64)
 def _decode_base64_run(run: str) -> str:
     """Return one base64 run decoded, in every alphabet and offset that fits it.
 
@@ -153,8 +155,11 @@ def _decode_base64_run(run: str) -> str:
     characters are part of the base64 alphabet. The blob itself is aligned
     to a multiple of four characters, so every offset of the run is tried:
     the offset that lines up with the blob is the one that decodes it.
+
+    The result is cached: the same run is met again in the next decoding
+    pass, because a decoded blob holds the run it came from.
     """
-    parts: list[str] = []
+    parts: set[str] = set()
     for offset in range(4):
         piece = run[offset:]
         if not piece:
@@ -165,8 +170,8 @@ def _decode_base64_run(run: str) -> str:
                 raw = decoder(padded)
             except (binascii.Error, ValueError):
                 continue
-            parts.append(raw.decode("latin-1"))
-    return "\n".join(parts)
+            parts.add(raw.decode("latin-1"))
+    return "\n".join(sorted(parts))
 
 
 def _forms_of(value: str) -> set[str]:
