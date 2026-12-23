@@ -19,11 +19,14 @@ nothing else.
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import importlib
 import importlib.util
 import inspect
 import json
 import os
+import runpy
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -98,6 +101,21 @@ class BootError(Exception):
         return json.dumps({"error": self.error, "message": self.message})
 
 
+def failure_of(exc: BaseException) -> BootError:
+    """The boot failure an exception means.
+
+    A boot error keeps the type and the message it was built with: the
+    harness reads the type of the exception of the target, not the type of
+    the error of the boot script. A target that stops itself with
+    ``sys.exit()`` is a boot failure too, and never a success.
+    """
+    if isinstance(exc, BootError):
+        return exc
+    if isinstance(exc, SystemExit) and isinstance(exc.code, int):
+        return BootError("SystemExit", f"the target exited with the code {exc.code}")
+    return BootError(type(exc).__name__, short_message(str(exc)))
+
+
 @dataclass(frozen=True, slots=True)
 class BootFailure:
     """What stopped the target from booting."""
@@ -161,15 +179,22 @@ class BootApp:
 
         try:
             await self.target(scope, receive, forward)
-        except Exception as exc:
-            self.failure = self.failure or BootFailure(type(exc).__name__, short_message(str(exc)))
+        except (Exception, SystemExit) as exc:
+            failure = failure_of(exc)
+            self.failure = self.failure or BootFailure(failure.error, failure.message)
             raise
 
     async def _run_seed(self) -> None:
-        """Run the seed of the target, when it has one."""
+        """Run the seed of the target, when it has one.
+
+        The seed is called in a thread of its own: a seed that calls
+        ``asyncio.run()`` needs a thread where no event loop runs. A seed that
+        is a coroutine is awaited in the loop of the target, so it shares the
+        database of the app.
+        """
         if self._seed is None:
             return
-        result = self._seed()
+        result = await asyncio.to_thread(self._seed)
         if inspect.isawaitable(result):
             await result
 
@@ -186,11 +211,16 @@ def module_name(entry: str) -> str:
     """The dotted module path of the entry.
 
     The entry is the path of the entry file relative to the root of the target
-    (``app/main.py``) or the module path of the entry (``app.main``).
+    (``app/main.py``) or the module path of the entry (``app.main``). A path
+    that starts in the root of the target, such as ``./app/main.py``, names
+    the same module. A path that leaves the root of the target names none.
     """
     parts = [part for part in entry.strip().replace("\\", "/").split("/") if part]
+    parts = [part for part in parts if part != "."]
     if not parts:
         raise BootError("BootError", "the entry module is empty")
+    if ".." in parts:
+        raise BootError("BootError", f"the entry {entry!r} leaves the root of the target")
     if parts[-1].endswith(".py"):
         parts[-1] = parts[-1][: -len(".py")]
     if not parts[-1]:
@@ -211,8 +241,8 @@ def import_entry(entry: str, root: Path) -> ModuleType:
         sys.path.insert(0, str(root))
     try:
         return importlib.import_module(name)
-    except Exception as exc:
-        raise BootError(type(exc).__name__, short_message(str(exc))) from exc
+    except (Exception, SystemExit) as exc:
+        raise failure_of(exc) from exc
 
 
 def find_app(module: ModuleType) -> FastAPI:
@@ -253,24 +283,58 @@ def load_seed(root: Path) -> Callable[[], Any] | None:
 def run_seed(root: Path) -> Any:
     """Run ``seed.py`` of the target.
 
-    The file is imported as a module, so the code at the top of the file
-    runs. A ``seed()`` or a ``main()`` function is called after that, when the
-    file has one.
+    The file runs as a script when it guards its work with
+    ``if __name__ == "__main__":``, and as a module otherwise: the code at the
+    top of the file always runs, and a ``seed()`` or a ``main()`` function is
+    called after that, when the file has one.
     """
     path = root / SEED_FILENAME
+    if guards_with_main(path):
+        try:
+            runpy.run_path(str(path), run_name="__main__")
+        except (Exception, SystemExit) as exc:
+            raise failure_of(exc) from exc
+        return None
     spec = importlib.util.spec_from_file_location("seed", path)
     if spec is None or spec.loader is None:
         raise BootError("BootError", f"{SEED_FILENAME} cannot be imported")
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
-        raise BootError(type(exc).__name__, short_message(str(exc))) from exc
+    except (Exception, SystemExit) as exc:
+        raise failure_of(exc) from exc
     for name in SEED_NAMES:
         function = getattr(module, name, None)
         if callable(function):
             return function()
     return None
+
+
+def guards_with_main(path: Path) -> bool:
+    """Whether the seed guards its work with ``if __name__ == "__main__":``.
+
+    Such a seed is a script: it runs as one, and the harness does not call a
+    function of it a second time.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+        return False
+    return any(isinstance(node, ast.If) and is_main_test(node.test) for node in ast.walk(tree))
+
+
+def is_main_test(test: ast.expr) -> bool:
+    """Whether the test of the if is ``__name__ == "__main__"``."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    if not isinstance(test.left, ast.Name) or test.left.id != "__name__":
+        return False
+    return any(
+        isinstance(comparator, ast.Constant) and comparator.value == "__main__"
+        for comparator in test.comparators
+    )
 
 
 def boot(entry: str, root: Path) -> BootApp:
@@ -316,12 +380,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         app = boot(entry, Path.cwd())
         serve(app, _host(), _port())
-    except Exception as exc:
-        failure = (
-            exc
-            if isinstance(exc, BootError)
-            else BootError(type(exc).__name__, short_message(str(exc)))
-        )
+    except (Exception, SystemExit) as exc:
+        failure = failure_of(exc)
         print(failure.as_json(), flush=True)
         return EXIT_BOOT_FAILURE
     return 0

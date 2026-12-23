@@ -257,6 +257,102 @@ def test_the_seed_runs_before_the_first_request(tmp_path: Path) -> None:
     assert marker.read_text(encoding="utf-8") == "yes"
 
 
+def test_a_seed_that_guards_its_work_with_main_runs_as_a_script(tmp_path: Path) -> None:
+    marker = tmp_path / "seeded.txt"
+    (tmp_path / "seed.py").write_text(
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "def populate() -> None:\n"
+        f"    Path({str(marker)!r}).write_text('yes')\n"
+        "\n"
+        "\n"
+        'if __name__ == "__main__":\n'
+        "    populate()\n",
+        encoding="utf-8",
+    )
+    wrapper = boot.BootApp(FastAPI(), boot.load_seed(tmp_path))
+    with TestClient(wrapper) as client:
+        assert client.get(HEALTH_URL).status_code == 200
+    assert marker.read_text(encoding="utf-8") == "yes"
+
+
+def test_a_seed_that_calls_asyncio_run_works(tmp_path: Path) -> None:
+    marker = tmp_path / "seeded.txt"
+    (tmp_path / "seed.py").write_text(
+        "import asyncio\n"
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "async def populate() -> None:\n"
+        f"    Path({str(marker)!r}).write_text('yes')\n"
+        "\n"
+        "\n"
+        "def main() -> None:\n"
+        "    asyncio.run(populate())\n",
+        encoding="utf-8",
+    )
+    wrapper = boot.BootApp(FastAPI(), boot.load_seed(tmp_path))
+    with TestClient(wrapper) as client:
+        assert client.get(HEALTH_URL).status_code == 200
+    assert marker.read_text(encoding="utf-8") == "yes"
+
+
+def test_a_seed_that_fails_at_module_level_keeps_the_exception_type(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(APP_SOURCE, encoding="utf-8")
+    (tmp_path / "seed.py").write_text('raise ValueError("bad seed")\n', encoding="utf-8")
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {"error": "ValueError", "message": "bad seed"}
+
+
+def test_a_seed_that_fails_in_its_function_keeps_the_exception_type(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(APP_SOURCE, encoding="utf-8")
+    (tmp_path / "seed.py").write_text(
+        'def seed() -> None:\n    raise ValueError("bad seed")\n',
+        encoding="utf-8",
+    )
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {"error": "ValueError", "message": "bad seed"}
+
+
+def test_a_target_that_stops_itself_is_a_boot_failure(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        'import sys\n\nsys.exit("config missing")\n',
+        encoding="utf-8",
+    )
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {"error": "SystemExit", "message": "config missing"}
+
+
+def test_a_target_that_exits_with_zero_is_still_a_boot_failure(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {
+        "error": "SystemExit",
+        "message": "the target exited with the code 0",
+    }
+
+
+def test_an_entry_that_starts_in_the_root_of_the_target_boots(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(FAILING_SOURCE, encoding="utf-8")
+    result = _run_boot(tmp_path, "./app.py")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout)["error"] == "RuntimeError"
+
+
+def test_an_entry_that_leaves_the_root_of_the_target_is_refused(tmp_path: Path) -> None:
+    result = _run_boot(tmp_path, "../outside.py")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {
+        "error": "BootError",
+        "message": "the entry '../outside.py' leaves the root of the target",
+    }
+
+
 def test_a_failing_startup_prints_one_json_line_and_exits_non_zero(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text(FAILING_SOURCE, encoding="utf-8")
     result = _run_boot(tmp_path, "app")
