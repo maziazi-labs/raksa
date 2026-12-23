@@ -181,6 +181,21 @@ def test_an_app_factory_builds_the_app() -> None:
         assert client.get(HEALTH_URL).status_code == 200
 
 
+def test_an_app_factory_is_found_by_its_return_annotation() -> None:
+    def build() -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/items")
+        def items() -> dict[str, list[str]]:
+            return {"items": []}
+
+        return app
+
+    app = boot.find_app(_module("annotated", build=build))
+    with TestClient(boot.BootApp(app)) as client:
+        assert client.get("/items").status_code == 200
+
+
 def test_the_lifespan_of_the_target_runs() -> None:
     events: list[str] = []
 

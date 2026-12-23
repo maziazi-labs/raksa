@@ -390,7 +390,7 @@ def _factory_candidates(module: ModuleType) -> list[Callable[[], Any]]:
     The conventional names come first, so the factory of a target is the one
     the target means, not the first function that happens to build an app.
     """
-    named: list[Callable[[], Any]] = []
+    named: dict[str, Callable[[], Any]] = {}
     annotated: list[Callable[[], Any]] = []
     for name, value in sorted(vars(module).items()):
         if name.startswith("_") or not inspect.isfunction(value):
@@ -398,10 +398,10 @@ def _factory_candidates(module: ModuleType) -> list[Callable[[], Any]]:
         if not _takes_no_argument(value):
             continue
         if name in FACTORY_NAMES:
-            named.append(value)
+            named[name] = value
         elif _returns_fastapi(value):
             annotated.append(value)
-    ordered = [value for name in FACTORY_NAMES for value in named if value.__name__ == name]
+    ordered = [named[name] for name in FACTORY_NAMES if name in named]
     ordered.extend(annotated)
     return ordered
 
