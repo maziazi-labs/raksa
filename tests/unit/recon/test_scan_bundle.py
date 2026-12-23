@@ -157,6 +157,7 @@ def test_a_syntax_error_in_one_file_does_not_stop_the_scan(
         "path_traversal",
         "idor",
     }
+    assert any(finding.test_id.startswith("B105") for finding in result.bandit_findings)
     assert any("broken.py" in record.message for record in caplog.records)
 
 

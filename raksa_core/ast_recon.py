@@ -49,9 +49,11 @@ def scan_bundle(bundle: TargetBundle) -> StaticScanResult:
     """Run every static recon part over the bundle and assemble the result.
 
     Each Python file is parsed once into a tree that is shared between the
-    four sink finders. `extract_routes`, `extract_auth_dependencies` and
-    `classify_imports` take source text by contract and parse their own trees;
-    `scan_bandit` works in its own temporary directory.
+    four sink finders. Unparseable files are left out of the Bandit bundle so
+    one broken file does not erase the findings of the valid ones.
+    `extract_routes`, `extract_auth_dependencies` and `classify_imports` take
+    source text by contract and parse their own trees; `scan_bandit` works in
+    its own temporary directory.
 
     Every part runs on its own: a failing part is reported in the log trace
     and leaves its field empty without stopping the other parts. Findings of
@@ -65,16 +67,24 @@ def scan_bundle(bundle: TargetBundle) -> StaticScanResult:
         "auth", lambda: extract_auth_dependencies(bundle.files, routes), routes
     )
 
-    trees = _parse(bundle.files)
+    trees, broken = _parse(bundle.files)
     sinks: list[SinkInfo] = []
     for name, symbol in _SINK_FINDERS:
         finder = cast("Callable[[str, ast.Module], list[SinkInfo]]", globals()[symbol])
         for path, tree in trees.items():
             sinks.extend(_run_part(f"{name}:{path}", partial(finder, path, tree), []))
 
-    bandit_findings: list[BanditFinding] = _run_part(
-        "bandit", lambda: scan_bandit(bundle, sinks), []
-    )
+    # A file Bandit cannot parse would make it fail the whole bundle. Skip the
+    # broken files so the valid ones still produce findings.
+    bandit_files = {name: text for name, text in bundle.files.items() if name not in broken}
+    if bandit_files:
+        entry = bundle.entry_file if bundle.entry_file in bandit_files else next(iter(bandit_files))
+        bandit_bundle = bundle.model_copy(update={"files": bandit_files, "entry_file": entry})
+        bandit_findings: list[BanditFinding] = _run_part(
+            "bandit", lambda: scan_bandit(bandit_bundle, sinks), []
+        )
+    else:
+        bandit_findings = []
 
     def _missing() -> list[str]:
         return missing_dependencies(classify_imports(bundle.files))
@@ -106,9 +116,10 @@ def _run_part[T](name: str, part: Callable[[], T], default: T) -> T:
         return default
 
 
-def _parse(files: dict[str, str]) -> dict[str, ast.Module]:
+def _parse(files: dict[str, str]) -> tuple[dict[str, ast.Module], set[str]]:
     """Parse each Python file once, reporting a syntax error in the trace."""
     trees: dict[str, ast.Module] = {}
+    broken: set[str] = set()
     for name in sorted(files):
         if not name.endswith(".py"):
             continue
@@ -116,7 +127,8 @@ def _parse(files: dict[str, str]) -> dict[str, ast.Module]:
             trees[name] = ast.parse(files[name], filename=name)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
             LOGGER.warning("cannot parse %s: %s: %s", name, type(error).__name__, error)
-    return trees
+            broken.add(name)
+    return trees, broken
 
 
 def _sort[F: EndpointInfo | SinkInfo | BanditFinding](
