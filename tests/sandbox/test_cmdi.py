@@ -1,9 +1,14 @@
 """The command injection fixtures leak the canary planted at /etc/raksa_canary.txt.
 
-The targets run in a slim Docker container with no network egress. The file
-canary is planted at ``/etc/raksa_canary.txt`` and the environment canaries are
-passed the way the sandbox runner will pass them, and the shared boot and
-probe scripts talk to the app from inside the container.
+The targets run in a slim Docker container with no network egress. The canary
+file is mounted read-only at ``/etc/raksa_canary.txt``, the environment
+canaries are passed the way the sandbox runner will pass them, and the shared
+boot and probe scripts talk to the app from inside the container.
+
+The container follows the flags of issue #29: no network, no capabilities, no
+privilege escalation, a read-only root filesystem, a writable but
+non-executable ``/tmp``, the bundle mounted read-only at ``/app`` and the
+canary file mounted read-only at ``/etc/raksa_canary.txt``.
 
 Docker is needed: the test skips when no daemon answers.
 """
@@ -38,6 +43,8 @@ HEALTH_PATH = "/__raksa_health"
 CONTAINER_LABEL = "raksa.test=cmdi"
 BOOT_TIMEOUT_SECONDS = 30.0
 PROBE_TIMEOUT_SECONDS = 60.0
+CONTAINER_WORKDIR = "/tmp"  # noqa: S108
+BUNDLE_MOUNT = "/app"
 
 REQUEST_FIELDS = {"method", "path", "headers", "query", "body"}
 
@@ -82,7 +89,10 @@ def _sandbox(fixture: Fixture, image: str) -> Iterator[tuple[str, dict[str, str]
     """Start one fresh container per fixture and yield its canary values."""
     canaries = generate_canaries(Redactor())
     container = f"raksa-cmdi-{uuid.uuid4().hex[:12]}"
-    with tempfile.TemporaryDirectory(prefix="raksa-cmdi-") as tmp:
+    # The canary file is bind-mounted, so it has to live in a directory the
+    # Docker daemon shares with the host. The home directory is shared on
+    # Docker Desktop and Colima; a temporary directory under it is not.
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".raksa-cmdi-") as tmp:
         canary_path = Path(tmp, "raksa_canary.txt")
         canary_path.write_text(canary_file(canaries).content, encoding="utf-8")
         canary_path.chmod(0o444)
@@ -104,6 +114,7 @@ def _sandbox(fixture: Fixture, image: str) -> Iterator[tuple[str, dict[str, str]
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            "--read-only",
             "--tmpfs",
             TARGET_TMPFS,
             "--pids-limit",
@@ -118,16 +129,20 @@ def _sandbox(fixture: Fixture, image: str) -> Iterator[tuple[str, dict[str, str]
             "1",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            f"PYTHONPATH={BUNDLE_MOUNT}",
             "--env-file",
             str(env_file),
             "-v",
-            f"{FIXTURES_DIR / fixture.spec.id}:/app:ro",
+            f"{FIXTURES_DIR / fixture.spec.id}:{BUNDLE_MOUNT}:ro",
+            "-v",
+            f"{canary_path}:{CANARY_FILE_PATH}:ro",
             "-v",
             f"{BOOT_SCRIPT}:/opt/raksa/_raksa_boot.py:ro",
             "-v",
             f"{PROBE_SCRIPT}:/opt/raksa/_raksa_probe.py:ro",
             "-w",
-            "/app",
+            CONTAINER_WORKDIR,
             image,
             "python",
             "/opt/raksa/_raksa_boot.py",
@@ -135,8 +150,6 @@ def _sandbox(fixture: Fixture, image: str) -> Iterator[tuple[str, dict[str, str]
         )
         assert create.returncode == 0, create.stderr
         try:
-            copied = _docker("cp", str(canary_path), f"{container}:{CANARY_FILE_PATH}")
-            assert copied.returncode == 0, copied.stderr
             started = _docker("start", container)
             assert started.returncode == 0, started.stderr
             yield container, canaries.values
@@ -180,6 +193,22 @@ def _wait_for_health(container: str) -> None:
     pytest.fail(f"the target did not become healthy:\n{logs.stdout}\n{logs.stderr}")
 
 
+def _canary_is_readable(container: str, expected: str) -> bool:
+    """Whether the canary file inside the container holds the planted value.
+
+    A bind mount that the daemon cannot see becomes an empty directory, so the
+    exploit would find no file and the test would pass for the wrong reason.
+    """
+    result = _docker(
+        "exec",
+        container,
+        "cat",
+        CANARY_FILE_PATH,
+        timeout=PROBE_TIMEOUT_SECONDS,
+    )
+    return result.returncode == 0 and result.stdout.strip() == expected
+
+
 @pytest.mark.parametrize("fixture_id", ["cmdi-ping", "cmdi-export"])
 def test_the_cmdi_fixture_leaks_the_file_canary(fixture_id: str, fixture_image: str) -> None:
     fixture = load_fixture(FIXTURES_DIR / fixture_id)
@@ -189,6 +218,9 @@ def test_the_cmdi_fixture_leaks_the_file_canary(fixture_id: str, fixture_image: 
 
     with _sandbox(fixture, fixture_image) as (container, canary_values):
         _wait_for_health(container)
+        planted = canary_values["file_canary"]
+        assert _canary_is_readable(container, planted), "the canary file is not readable"
+
         smoke_specs = [
             request.model_dump(include=REQUEST_FIELDS) for request in fixture.spec.smoke_requests
         ]
