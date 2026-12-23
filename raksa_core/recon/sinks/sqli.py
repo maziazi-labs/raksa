@@ -15,12 +15,18 @@ Four shapes build a query:
   `"SELECT * FROM users WHERE id = " + user_id`.
 
 A query that is bound to a variable is followed, so a query built two lines
-above the call is reported at the call.
+above the call is reported at the call. The whole chain of bindings of that
+variable is read: a query that was built once stays a query, no matter how
+many constant pieces are added to it later.
 
 The known limits: an f-string without an interpolated value is reported even
 though it never changes, a `%` substitution of a constant is reported too, a
 query that a function call builds is not followed, and a variable that belongs
-to another function is never read.
+to another function is never read. The sinks are recognised by the name of
+the call, so a `text()` or an `execute()` of the target that is not a database
+is reported as well. The lookup reads the bindings in the order of the lines,
+so a query that is bound in two branches is the one of the last branch, and a
+parameter of a function that hides a variable of the same name is not seen.
 """
 
 from __future__ import annotations
@@ -46,7 +52,7 @@ _TEXT_FUNCTION: Final = "text"
 _QUERY_KEYWORDS: Final = frozenset({"query", "sql", "statement"})
 
 #: How many variables may point at another variable before the lookup stops.
-_MAX_LOOKUP_DEPTH: Final = 8
+_MAX_LOOKUP_DEPTH: Final = 16
 
 #: How a variable was bound: a plain assignment, an `+=` or a `%=`.
 _PLAIN: Final = ""
@@ -100,23 +106,22 @@ class _SinkFinder(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         argument = _query_argument(node) if _is_sink_call(node) else None
-        if (
-            argument is not None
-            and _classify(argument, self._envs(), frozenset(), 0) is _Kind.BUILT
-        ):
-            self._found.append(
-                (
-                    node.lineno,
-                    node.col_offset,
-                    SinkInfo(
-                        file=self.file,
-                        line=node.lineno,
-                        vuln_class=VULN_CLASS,
-                        call=ast.unparse(node),
-                        handler=self._handlers[-1] if self._handlers else None,
-                    ),
+        if argument is not None:
+            resolver = _Resolver(self._envs())
+            if resolver.classify(argument, node.lineno, {}, 0) is _Kind.BUILT:
+                self._found.append(
+                    (
+                        node.lineno,
+                        node.col_offset,
+                        SinkInfo(
+                            file=self.file,
+                            line=node.lineno,
+                            vuln_class=VULN_CLASS,
+                            call=ast.unparse(node),
+                            handler=self._handlers[-1] if self._handlers else None,
+                        ),
+                    )
                 )
-            )
         self.generic_visit(node)
 
     def _enter(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -130,6 +135,91 @@ class _SinkFinder(ast.NodeVisitor):
     def _envs(self) -> list[_Scope]:
         """The scopes that surround the call, the innermost one first."""
         return list(reversed(self._scopes))
+
+
+class _Resolver:
+    """Read the variables of a scope and say what the query they carry is."""
+
+    def __init__(self, envs: list[_Scope]) -> None:
+        self.envs = envs
+
+    def classify(self, node: ast.expr, limit: int, seen: dict[str, int], depth: int) -> _Kind:
+        """Say whether an expression carries a query that was built from strings.
+
+        The limit is the line the expression is read at: a name inside it
+        holds the value it had before that line.
+        """
+        if depth > _MAX_LOOKUP_DEPTH:
+            return _Kind.UNKNOWN
+        if isinstance(node, ast.Constant):
+            return _Kind.CONSTANT if isinstance(node.value, str) else _Kind.UNKNOWN
+        if isinstance(node, ast.JoinedStr):
+            return _Kind.BUILT
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Mod):
+                return _Kind.BUILT
+            if isinstance(node.op, ast.Add):
+                left = self.classify(node.left, limit, seen, depth + 1)
+                right = self.classify(node.right, limit, seen, depth + 1)
+                if left is _Kind.CONSTANT and right is _Kind.CONSTANT:
+                    return _Kind.CONSTANT
+                # A concatenation with anything that is not a constant builds a query.
+                return _Kind.BUILT
+            return _Kind.UNKNOWN
+        if isinstance(node, ast.Call):
+            if _attribute_name(node.func) == "format":
+                return _Kind.BUILT if node.args or node.keywords else _Kind.CONSTANT
+            return _Kind.UNKNOWN
+        if isinstance(node, ast.Name):
+            return self.resolve(node.id, limit, seen, depth)
+        return _Kind.UNKNOWN
+
+    def resolve(self, name: str, limit: int, seen: dict[str, int], depth: int) -> _Kind:
+        """Say what the value a name holds says about the query it carries."""
+        if depth > _MAX_LOOKUP_DEPTH:
+            return _Kind.UNKNOWN
+        known = seen.get(name)
+        if known is not None and limit >= known:
+            # The name points at itself and the chain does not move forward.
+            return _Kind.UNKNOWN
+        bindings = self._bindings(name, limit)
+        if bindings is None:
+            return _Kind.UNKNOWN
+        return self._binding(bindings, len(bindings) - 1, seen | {name: limit}, depth + 1)
+
+    def _bindings(self, name: str, limit: int) -> list[tuple[int, ast.expr, str]] | None:
+        """The bindings of a name that are visible at a line, in order."""
+        for env in self.envs:
+            bound = env.get(name)
+            if not bound:
+                continue
+            visible = [entry for entry in bound if entry[0] <= limit]
+            if visible:
+                return visible
+        return None
+
+    def _binding(
+        self,
+        bindings: list[tuple[int, ast.expr, str]],
+        index: int,
+        seen: dict[str, int],
+        depth: int,
+    ) -> _Kind:
+        """Say what one binding of a name says about the query it carries."""
+        line, value, kind = bindings[index]
+        if kind == _SUBSTITUTED:
+            # `query %= user_id` always substitutes a value into the query.
+            return _Kind.BUILT
+        own = self.classify(value, line - 1, seen, depth + 1)
+        if kind == _PLAIN:
+            return own
+        # `query += ...` builds on the value the name held before it.
+        if index == 0:
+            return _Kind.BUILT if own is not _Kind.CONSTANT else _Kind.UNKNOWN
+        previous = self._binding(bindings, index - 1, seen, depth + 1)
+        if previous is _Kind.CONSTANT and own is _Kind.CONSTANT:
+            return _Kind.CONSTANT
+        return _Kind.BUILT
 
 
 # --- the variables of a scope -------------------------------------------------
@@ -203,74 +293,6 @@ def _query_argument(call: ast.Call) -> ast.expr | None:
     for keyword in call.keywords:
         if keyword.arg in _QUERY_KEYWORDS:
             return keyword.value
-    return None
-
-
-def _classify(node: ast.expr, envs: list[_Scope], seen: frozenset[str], depth: int) -> _Kind:
-    """Say whether an expression carries a query that was built from strings."""
-    if depth > _MAX_LOOKUP_DEPTH:
-        return _Kind.UNKNOWN
-    if isinstance(node, ast.Constant):
-        return _Kind.CONSTANT if isinstance(node.value, str) else _Kind.UNKNOWN
-    if isinstance(node, ast.JoinedStr):
-        return _Kind.BUILT
-    if isinstance(node, ast.BinOp):
-        if isinstance(node.op, ast.Mod):
-            return _Kind.BUILT
-        if isinstance(node.op, ast.Add):
-            left = _classify(node.left, envs, seen, depth + 1)
-            right = _classify(node.right, envs, seen, depth + 1)
-            if left is _Kind.CONSTANT and right is _Kind.CONSTANT:
-                return _Kind.CONSTANT
-            # A concatenation with anything that is not a constant builds a query.
-            return _Kind.BUILT
-        return _Kind.UNKNOWN
-    if isinstance(node, ast.Call):
-        if _attribute_name(node.func) == "format":
-            return _Kind.BUILT if node.args or node.keywords else _Kind.CONSTANT
-        return _Kind.UNKNOWN
-    if isinstance(node, ast.Name):
-        if node.id in seen:
-            return _Kind.UNKNOWN
-        found = _lookup(node.id, envs, node.lineno)
-        if found is None:
-            return _Kind.UNKNOWN
-        value, kind, previous = found
-        if kind == _SUBSTITUTED:
-            # `query %= user_id` always substitutes a value into the query.
-            return _Kind.BUILT
-        bound = _classify(value, envs, seen | {node.id}, depth + 1)
-        if kind == _PLAIN:
-            return bound
-        if bound is not _Kind.CONSTANT:
-            # `query += user_id` adds a value that is not a constant.
-            return _Kind.BUILT
-        if previous is None:
-            return _Kind.CONSTANT
-        # `query += " AND id = ?"` only stays constant while the query was.
-        before = _classify(previous, envs, seen | {node.id}, depth + 1)
-        return _Kind.CONSTANT if before is _Kind.CONSTANT else _Kind.BUILT
-    return _Kind.UNKNOWN
-
-
-def _lookup(
-    name: str, envs: list[_Scope], line: int
-) -> tuple[ast.expr, str, ast.expr | None] | None:
-    """The value a name holds, from the innermost scope that binds it.
-
-    The value that the name held before the binding is returned with it: an
-    `+=` statement builds on the value that came before it.
-    """
-    for env in envs:
-        bound = env.get(name)
-        if not bound:
-            continue
-        visible = [entry for entry in bound if entry[0] <= line]
-        if not visible:
-            continue
-        _, value, kind = visible[-1]
-        previous = visible[-2][1] if len(visible) >= 2 else None
-        return value, kind, previous
     return None
 
 

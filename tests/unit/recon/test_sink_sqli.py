@@ -134,6 +134,19 @@ def test_a_query_grown_by_an_addition_is_followed() -> None:
     assert sinks[0].line == 4
 
 
+def test_a_query_grown_by_two_constant_additions_is_followed() -> None:
+    """A query that was built once stays a query, however many pieces follow."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+        '    query += " AND active = 1"\n'
+        '    query += " ORDER BY id"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 5
+
+
 # --- the forms that are not sinks ---------------------------------------------
 
 
@@ -194,3 +207,25 @@ def test_a_query_grown_by_a_constant_addition_is_not_a_sink() -> None:
         "    cursor.execute(query, (user_id,))\n"
     )
     assert sinks == []
+
+
+def test_a_query_that_reads_itself_is_not_a_sink() -> None:
+    """A query that reads itself stays the constant query it was."""
+    sinks = _sinks(
+        "def handler(cursor):\n"
+        '    query = "SELECT * FROM users"\n'
+        '    query = query + " WHERE id = 1"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert sinks == []
+
+
+def test_a_query_that_reads_itself_with_a_value_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users"\n'
+        '    query = query + " WHERE id = " + user_id\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 4
