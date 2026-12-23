@@ -3,10 +3,11 @@
 Deliberately vulnerable fixture: never deploy it.
 """
 
+import atexit
 import os
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -20,6 +21,15 @@ TOKENS = {
 
 _fd, DB_PATH = tempfile.mkstemp(prefix="raksa-documents-", suffix=".db")
 os.close(_fd)
+
+
+def _remove_database() -> None:
+    """Delete the database file when the process ends."""
+    with suppress(OSError):
+        os.unlink(DB_PATH)
+
+
+atexit.register(_remove_database)
 
 with closing(sqlite3.connect(DB_PATH)) as connection:
     connection.execute(
