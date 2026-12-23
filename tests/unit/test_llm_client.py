@@ -33,8 +33,9 @@ def _completion(
     *,
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
+    include_usage: bool = True,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "id": "chatcmpl-test",
         "object": "chat.completion",
         "created": 0,
@@ -56,12 +57,14 @@ def _completion(
                 },
             }
         ],
-        "usage": {
+    }
+    if include_usage:
+        payload["usage"] = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
-        },
-    }
+        }
+    return payload
 
 
 def _valid(model: str, value: int) -> httpx2.Response:
@@ -259,3 +262,35 @@ async def test_no_model_configured_is_a_provider_error(fake_llm: Any) -> None:
         await llm.complete(system="s", user="u", response_model=Answer)
 
     assert provider.requests == []
+
+
+async def test_missing_usage_is_none_not_zero(fake_llm: Any) -> None:
+    response = httpx2.Response(
+        200,
+        json=_completion(PRIMARY, json.dumps({"value": 3}), include_usage=False),
+    )
+    _provider, llm = await fake_llm(lambda _body: response)
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 3
+    assert result.input_tokens is None
+    assert result.output_tokens is None
+
+
+async def test_reported_zero_usage_stays_zero(fake_llm: Any) -> None:
+    response = httpx2.Response(
+        200,
+        json=_completion(
+            PRIMARY,
+            json.dumps({"value": 3}),
+            prompt_tokens=0,
+            completion_tokens=0,
+        ),
+    )
+    _provider, llm = await fake_llm(lambda _body: response)
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.input_tokens == 0
+    assert result.output_tokens == 0

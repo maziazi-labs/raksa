@@ -44,13 +44,21 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class LLMCompletion[ContractT: Contract]:
-    """A validated model output with the usage a trace records."""
+    """A validated model output with the usage a trace records.
+
+    `latency_ms` is the end-to-end wall-clock time of the whole `complete` call:
+    it includes failed provider attempts, backoff sleeps, repair retries and the
+    fallback model when one was used. `model` is the model that answered.
+    `input_tokens` and `output_tokens` are cumulative over repair retries and
+    are `None` when the provider did not report usage, so an unknown count is
+    distinguishable from a real zero.
+    """
 
     output: ContractT
     model: str
     latency_ms: int
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
 
 
 class StructuredLLM(Protocol):
@@ -154,7 +162,7 @@ class OpenAICompatibleLLM:
         model: str,
         messages: list[ChatCompletionMessageParam],
         response_model: type[ContractT],
-    ) -> tuple[ContractT, str, int, int]:
+    ) -> tuple[ContractT, str, int | None, int | None]:
         for attempt in range(MAX_PROVIDER_ATTEMPTS):
             try:
                 return await self._complete_once(model, messages, response_model)
@@ -170,13 +178,14 @@ class OpenAICompatibleLLM:
         model: str,
         messages: list[ChatCompletionMessageParam],
         response_model: type[ContractT],
-    ) -> tuple[ContractT, str, int, int]:
-        totals = [0, 0]
+    ) -> tuple[ContractT, str, int | None, int | None]:
+        totals: tuple[int, int] | None = None
 
         def capture_usage(usage: Any, *, attempt_number: int = 0) -> None:
+            nonlocal totals
             counts = _token_count(usage)
             if counts is not None:
-                totals[0], totals[1] = counts
+                totals = counts
 
         hooks = Hooks()
         hooks.on(HookName.COMPLETION_USAGE, capture_usage)
@@ -187,9 +196,10 @@ class OpenAICompatibleLLM:
             max_retries=MAX_REPAIR_RETRIES,
             hooks=hooks,
         )
-        counts = _token_count(completion)
-        if totals == [0, 0] and counts is not None:
-            totals[0], totals[1] = counts
+        if totals is None:
+            totals = _token_count(completion)
+        input_tokens = totals[0] if totals is not None else None
+        output_tokens = totals[1] if totals is not None else None
         reported = getattr(completion, "model", None)
         served_model = reported if isinstance(reported, str) and reported else model
-        return cast(ContractT, parsed), served_model, totals[0], totals[1]
+        return cast(ContractT, parsed), served_model, input_tokens, output_tokens
