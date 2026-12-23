@@ -65,7 +65,16 @@ def mcp(
     ] = None,
 ) -> None:
     """Start the MCP server over stdio."""
-    _not_implemented("mcp")
+    from raksa_mcp.server import resolve_workspace, serve_stdio
+
+    try:
+        root = resolve_workspace(workspace)
+    except ValueError as error:
+        typer.echo(f"raksa mcp: {error}", err=True)
+        raise typer.Exit(DEGRADED) from None
+    if not serve_stdio(root):
+        typer.echo("raksa mcp stopped before any check ran: nothing was checked.", err=True)
+        raise typer.Exit(DEGRADED)
 
 
 if __name__ == "__main__":
