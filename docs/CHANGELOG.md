@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.0](https://github.com/maziazi-labs/raksa/compare/v0.1.0...v0.2.0) (2026-12-23)
+
+
+### Features
+
+* **cli:** implement raksa check ([#122](https://github.com/maziazi-labs/raksa/issues/122)) ([d6aedd1](https://github.com/maziazi-labs/raksa/commit/d6aedd11b3ff2e873d84729f1cf5bd891561cc22))
+* **mcp:** serve the read-only scan tools over stdio ([#120](https://github.com/maziazi-labs/raksa/issues/120)) ([507d885](https://github.com/maziazi-labs/raksa/commit/507d885f3bd00ad169db71392e75886569f1b549))
+* **recon:** assemble the static scan result ([#118](https://github.com/maziazi-labs/raksa/issues/118)) ([6febbff](https://github.com/maziazi-labs/raksa/commit/6febbfff7f52ad62d9b90d10ef23d4767fa19419))
+* **recon:** check packages on pypi with a local cache ([#109](https://github.com/maziazi-labs/raksa/issues/109)) ([9b3945c](https://github.com/maziazi-labs/raksa/commit/9b3945cbeb5d4f2a0856415f37f648c900c19be5))
+* **recon:** detect authentication dependencies of each route ([#110](https://github.com/maziazi-labs/raksa/issues/110)) ([9f9145d](https://github.com/maziazi-labs/raksa/commit/9f9145d8c62f6b56959fb2f0389a19eea78f2a00))
+* **recon:** explain findings in plain english ([#119](https://github.com/maziazi-labs/raksa/issues/119)) ([55a83a3](https://github.com/maziazi-labs/raksa/commit/55a83a3f25f274cd120e04f2ae9b9e816a491e3d))
+* **recon:** extract fastapi routes with the ast ([#102](https://github.com/maziazi-labs/raksa/issues/102)) ([57ec7d0](https://github.com/maziazi-labs/raksa/commit/57ec7d065ceb5b10d4e30e3fbb5f5a2a0bc29365))
+* **recon:** find command injection sinks ([#99](https://github.com/maziazi-labs/raksa/issues/99)) ([e5874b5](https://github.com/maziazi-labs/raksa/commit/e5874b5c1903c1fe097d234d8231a522d3c0af07))
+* **recon:** find object lookups without an ownership check ([#117](https://github.com/maziazi-labs/raksa/issues/117)) ([62b6501](https://github.com/maziazi-labs/raksa/commit/62b650112dbc1badc9da5da1b38285fa184f80c3))
+* **recon:** find path traversal sinks ([#103](https://github.com/maziazi-labs/raksa/issues/103)) ([78bdc53](https://github.com/maziazi-labs/raksa/commit/78bdc5333af8a2d91b4ebe7f66fbbc67cc330a2b))
+* **recon:** find sql injection sinks ([#100](https://github.com/maziazi-labs/raksa/issues/100)) ([b8842c3](https://github.com/maziazi-labs/raksa/commit/b8842c33d422279e3f985bcc1d9c2a56fb096615))
+* **recon:** parse dependency manifests ([#105](https://github.com/maziazi-labs/raksa/issues/105)) ([c0bd848](https://github.com/maziazi-labs/raksa/commit/c0bd848e24b2b3c551b907bacd48ee6e3ba0ed87))
+* **recon:** report imports the sandbox cannot satisfy ([#106](https://github.com/maziazi-labs/raksa/issues/106)) ([9dbebb1](https://github.com/maziazi-labs/raksa/commit/9dbebb1dcf11afc6b91256e0ec0c2ae38ba16d0e))
+* **recon:** run bandit and map its findings ([#104](https://github.com/maziazi-labs/raksa/issues/104)) ([7fa82ee](https://github.com/maziazi-labs/raksa/commit/7fa82ee62977210e5b9a6e15843d869d76306fa8))
+
+
+### Documentation
+
+* **mcp:** document editor setup ([#121](https://github.com/maziazi-labs/raksa/issues/121)) ([8e5d09d](https://github.com/maziazi-labs/raksa/commit/8e5d09db4d1f7b759351bbe3cce991ea6d71f22c))
+
 ## 0.1.0 (2026-12-23)
 
 
