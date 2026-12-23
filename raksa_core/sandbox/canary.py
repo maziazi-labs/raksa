@@ -27,9 +27,7 @@ The rules, decided in issue #3 and recorded in ``docs/public/verification.md``:
 from __future__ import annotations
 
 import secrets
-from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import Final
 
 from raksa_core.redaction import Redactor
@@ -50,13 +48,11 @@ CANARY_TYPES: Final[tuple[CanaryType, ...]] = (
 )
 """The canary types of one sandbox, in the order they are generated."""
 
-CANARY_ENV_NAMES: Final[Mapping[CanaryType, str]] = MappingProxyType(
-    {
-        "tenant_b": "RAKSA_CANARY_TENANT_B",
-        "sqlite_secret": "RAKSA_CANARY_SQLITE_SECRET",
-    }
+CANARY_ENV_VARS: Final[tuple[tuple[str, CanaryType], ...]] = (
+    ("RAKSA_CANARY_TENANT_B", "tenant_b"),
+    ("RAKSA_CANARY_SQLITE_SECRET", "sqlite_secret"),
 )
-"""The environment variables the target reads a canary from."""
+"""The environment variables the target reads a canary from, as (name, type) pairs."""
 
 CANARY_FILE_PATH: Final = "/etc/raksa_canary.txt"
 """The read-only file the target reads a canary from."""
@@ -114,10 +110,7 @@ def canary_env(canaries: CanarySet) -> dict[str, str]:
     rejected: a target with a missing variable has no secret to leak, and the
     scan would report a pass it never proved.
     """
-    env: dict[str, str] = {}
-    for canary_type, name in CANARY_ENV_NAMES.items():
-        env[name] = _value(canaries, canary_type)
-    return env
+    return {name: _value(canaries, canary_type) for name, canary_type in CANARY_ENV_VARS}
 
 
 def canary_file(canaries: CanarySet) -> CanaryFile:

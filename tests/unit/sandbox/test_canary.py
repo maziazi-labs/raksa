@@ -12,7 +12,7 @@ import pytest
 from raksa_core.redaction import CANARY_CAPTURED, Redactor
 from raksa_core.sandbox.base import CanarySet
 from raksa_core.sandbox.canary import (
-    CANARY_ENV_NAMES,
+    CANARY_ENV_VARS,
     CANARY_FILE_PATH,
     CANARY_TYPES,
     CANARY_VALUE_LENGTH,
@@ -106,7 +106,7 @@ def test_the_target_reads_the_tenant_and_the_sqlite_secret_from_the_environment(
 def test_the_environment_holds_no_other_canary() -> None:
     canaries = generate_canaries(Redactor())
     env = canary_env(canaries)
-    assert set(env) == set(CANARY_ENV_NAMES.values())
+    assert set(env) == {name for name, _ in CANARY_ENV_VARS}
     assert canaries.values["file_canary"] not in env.values()
     assert canaries.values["in_memory_marker"] not in env.values()
 
