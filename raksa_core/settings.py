@@ -20,7 +20,10 @@ SandboxPreference = Literal["auto", "e2b", "docker"]
 #: What a secret looks like once it has been serialised. Never the real value.
 REDACTED = "**********"
 
-__all__ = ["REDACTED", "SandboxPreference", "Settings", "get_settings"]
+#: Where the built dashboard lives. The API mounts it when the directory exists.
+DEFAULT_WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+
+__all__ = ["DEFAULT_WEB_DIST", "REDACTED", "SandboxPreference", "Settings", "get_settings"]
 
 
 class Settings(BaseSettings):
@@ -64,6 +67,9 @@ class Settings(BaseSettings):
         default=Path(".raksa/ledger.sqlite3"), validation_alias="RAKSA_LEDGER_PATH"
     )
     workspace_root: Path = Field(default=Path("."), validation_alias="RAKSA_WORKSPACE_ROOT")
+
+    # --- Dashboard --------------------------------------------------------
+    web_dist: Path = Field(default=DEFAULT_WEB_DIST, validation_alias="RAKSA_WEB_DIST")
 
     @field_serializer("llm_api_key", "e2b_api_key", when_used="json")
     def _mask_secret(self, value: SecretStr) -> str:
