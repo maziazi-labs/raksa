@@ -113,6 +113,30 @@ index 000..666
     }
 
 
+def test_an_added_line_starting_with_two_plus_signs_is_not_a_header() -> None:
+    diff = """\
+diff --git a/m.py b/m.py
+--- a/m.py
++++ b/m.py
+@@ -3,0 +4,2 @@
++    \"\"\"
++++ evil.py
++    \"\"\"
+"""
+    assert _parse_diff(diff) == {"m.py": [4, 5]}
+
+
+def test_a_path_with_spaces_does_not_keep_the_trailing_tab() -> None:
+    diff = (
+        "diff --git a/my app.py b/my app.py\n"
+        "--- a/my app.py\t\n"
+        "+++ b/my app.py\t\n"
+        "@@ -0,0 +1 @@\n"
+        "+X = 1\n"
+    )
+    assert _parse_diff(diff) == {"my app.py": [1]}
+
+
 @requires_git
 def test_changed_lines_default_to_the_merge_base(tmp_path: Path) -> None:
     repo = _repository(tmp_path)
@@ -260,3 +284,47 @@ def test_fill_changed_lines_rebases_to_a_subdirectory(tmp_path: Path) -> None:
     result = fill_changed_lines(bundle, service)
 
     assert result.changed_lines == {"app.py": [6, 7]}
+
+
+@requires_git
+def test_a_pure_deletion_hunk_uses_new_side_coordinates(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _git(repo, "checkout", "-q", "main")
+    original = [f"L{index}\n" for index in range(1, 11)]
+    (repo / "a.py").write_text("".join(original), encoding="utf-8")
+    _git(repo, "add", "a.py")
+    _git(repo, "commit", "-q", "-m", "add a.py")
+    _git(repo, "checkout", "-q", "-b", "feature-delete")
+    updated = ["N1\n", "N2\n", "N3\n", *original[:7], original[9]]
+    (repo / "a.py").write_text("".join(updated), encoding="utf-8")
+
+    assert diff_changed_lines(repo) == {"a.py": [1, 2, 3, 10, 11]}
+
+
+@requires_git
+def test_a_path_with_spaces_is_kept_by_fill_changed_lines(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    spaced = repo / "my app.py"
+    spaced.write_text("ONE = 1\nTWO = 2\n", encoding="utf-8")
+    _git(repo, "add", "my app.py")
+    bundle = TargetBundle(
+        files={
+            "main.py": (repo / "main.py").read_text(encoding="utf-8"),
+            "my app.py": spaced.read_text(encoding="utf-8"),
+        },
+        entry_file="main.py",
+    )
+
+    result = fill_changed_lines(bundle, repo)
+
+    assert result.changed_lines == {"my app.py": [1, 2]}
+
+
+@requires_git
+def test_a_base_ref_named_like_a_file_is_disambiguated(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _git(repo, "branch", "dev", "HEAD")
+    (repo / "dev").write_text("not a ref\n", encoding="utf-8")
+    (repo / "helper.py").write_text("VALUE = 3\n", encoding="utf-8")
+
+    assert diff_changed_lines(repo, base="dev") == {"helper.py": [1]}

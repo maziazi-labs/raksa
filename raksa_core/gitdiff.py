@@ -46,7 +46,8 @@ def diff_changed_lines(root: Path, base: str | None = None) -> dict[str, list[in
     """Changed line numbers of the diff from ``base`` to the working tree.
 
     The keys are POSIX paths relative to the root of the git repository,
-    including renamed, deleted and newly added files.
+    including renamed, deleted and newly added tracked files. Untracked files
+    are not part of a git diff and are therefore not reported.
     """
     resolved = resolve_base(root, base)
     result = _run_git(
@@ -58,6 +59,7 @@ def diff_changed_lines(root: Path, base: str | None = None) -> dict[str, list[in
             "--no-color",
             "--find-renames",
             resolved,
+            "--",
         ],
     )
     if result.returncode != 0:
@@ -149,40 +151,49 @@ def _toplevel(root: Path) -> Path:
 def _parse_diff(output: str) -> dict[str, list[int]]:
     """Line numbers of every changed hunk in `git diff --unified=0` output.
 
-    A deletion has ``+++ /dev/null``, so its line numbers come from the old
-    side of the hunk. A rename has its hunks under the new path.
+    A deleted file has ``+++ /dev/null``, so its line numbers come from the
+    old side of the hunk. A pure deletion hunk in a file that still exists is
+    mapped to the lines around the deletion on the new side: ``+c,0`` means
+    the gap is between new lines ``c`` and ``c + 1``. A rename has its hunks
+    under the new path.
     """
     changed: dict[str, list[int]] = {}
     current: str | None = None
     old_side = False
+    in_header = False
     for line in output.splitlines():
         if line.startswith("diff --git "):
             current = None
             old_side = False
+            in_header = True
             continue
-        if line.startswith("+++ "):
-            target = line[4:]
+        if in_header and line.startswith("+++ "):
+            target = line[4:].rstrip("\t")
             if target == "/dev/null":
                 old_side = True
             else:
                 current = _strip_diff_prefix(target)
             continue
-        if line.startswith("--- ") and current is None:
-            source = line[4:]
+        if in_header and line.startswith("--- ") and current is None:
+            source = line[4:].rstrip("\t")
             if source != "/dev/null":
                 current = _strip_diff_prefix(source)
             continue
         match = _HUNK.match(line)
         if match is None or current is None:
             continue
+        in_header = False
         old_start, old_count, new_start, new_count = (
             int(match.group(index) or 1) for index in range(1, 5)
         )
-        start, count = (
-            (old_start, old_count) if old_side or new_count == 0 else (new_start, new_count)
-        )
-        if count > 0:
-            changed.setdefault(current, []).extend(range(start, start + count))
+        if old_side:
+            if old_count > 0:
+                changed.setdefault(current, []).extend(range(old_start, old_start + old_count))
+        elif new_count == 0:
+            # The deletion sits between new lines new_start and new_start + 1.
+            changed.setdefault(current, []).extend({max(1, new_start), new_start + 1})
+        else:
+            changed.setdefault(current, []).extend(range(new_start, new_start + new_count))
     return {path: sorted(set(lines)) for path, lines in changed.items()}
 
 
