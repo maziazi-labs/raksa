@@ -1,0 +1,310 @@
+"""The budget of one scan: time, LLM calls and provider errors.
+
+A scan must end within 60 seconds and 8 LLM calls, whatever the provider or the
+target does. `ScanBudget` is the single place that decides whether the pipeline
+may take one more step. Every stage asks the budget before it works and reports
+what it used afterwards, so a slow provider or a target that never answers ends
+the scan instead of hanging it.
+
+Three limits, three typed errors:
+
+* the deadline and the call limit raise `ScanTimeoutError` / `LLMCallLimitError`,
+  which both map to the `SCAN_TIMEOUT` degraded reason,
+* the consecutive provider errors raise `LLMProviderError`, which maps to
+  `LLM_PROVIDER_ERROR`.
+
+The clock is monotonic and replaceable: `time.monotonic` in production, a fake
+clock in the tests. Nothing in this module reads the wall clock, so a test can
+move time by hand and never waits.
+
+The limits come from `Settings`. The deadline and the call limit are read from
+the settings object; the number of consecutive provider errors that end a scan
+is a constant of this module, because the settings object of the contract does
+not name it yet.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+from typing import ClassVar, Final
+
+from raksa_core.schemas import DegradedReason, StageName
+from raksa_core.settings import Settings
+
+#: The share of the remaining time that each stage may use.
+#:
+#: The shares add up to one, so the whole scan is accounted for: nothing runs
+#: on time that no stage owns. The remediation and the verification stages run
+#: once per patch attempt, so their shares are the pool of the patch phase.
+STAGE_SHARES: Final[Mapping[StageName, float]] = {
+    "recon": 0.15,
+    "attack": 0.20,
+    "remediation": 0.30,
+    "verification": 0.25,
+    "ledger": 0.10,
+}
+
+#: The share of the patch phase that the remediation and the verification
+#: stages own together.
+PATCH_PHASE_SHARE: Final = STAGE_SHARES["remediation"] + STAGE_SHARES["verification"]
+
+#: The number of consecutive provider errors that ends a scan.
+MAX_CONSECUTIVE_PROVIDER_ERRORS: Final = 3
+
+#: A source of elapsed time, in seconds. `time.monotonic` in production.
+Clock = Callable[[], float]
+
+__all__ = [
+    "MAX_CONSECUTIVE_PROVIDER_ERRORS",
+    "PATCH_PHASE_SHARE",
+    "STAGE_SHARES",
+    "Clock",
+    "LLMCallLimitError",
+    "LLMProviderError",
+    "ScanBudget",
+    "ScanBudgetError",
+    "ScanTimeoutError",
+]
+
+
+class ScanBudgetError(RuntimeError):
+    """A scan ran out of its budget.
+
+    The `degraded_reason` is the value the scan report carries, so a caller
+    never has to know which limit was hit to report the run honestly.
+    """
+
+    degraded_reason: ClassVar[DegradedReason] = "SCAN_TIMEOUT"
+
+
+class ScanTimeoutError(ScanBudgetError):
+    """The scan ran out of time."""
+
+
+class LLMCallLimitError(ScanBudgetError):
+    """The scan used every LLM call it was allowed.
+
+    The report says `SCAN_TIMEOUT`: the scan could not finish inside its
+    budget, which is the only budget-shaped reason the contract names.
+    """
+
+
+class LLMProviderError(ScanBudgetError):
+    """The provider failed too many times in a row."""
+
+    degraded_reason: ClassVar[DegradedReason] = "LLM_PROVIDER_ERROR"
+
+
+class ScanBudget:
+    """The time, call and error budget of one scan.
+
+    The budget starts when it is built: the deadline is the current time plus
+    the timeout. Every method that spends something checks the deadline first,
+    so a scan that is already over never takes one more step.
+    """
+
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float,
+        max_llm_calls: int,
+        max_patch_attempts: int,
+        max_consecutive_provider_errors: int = MAX_CONSECUTIVE_PROVIDER_ERRORS,
+        clock: Clock = time.monotonic,
+    ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if max_llm_calls < 0:
+            raise ValueError("max_llm_calls must not be negative")
+        if max_patch_attempts < 0:
+            raise ValueError("max_patch_attempts must not be negative")
+        if max_consecutive_provider_errors <= 0:
+            raise ValueError("max_consecutive_provider_errors must be positive")
+
+        self._timeout_seconds = float(timeout_seconds)
+        self._max_llm_calls = max_llm_calls
+        self._max_patch_attempts = max_patch_attempts
+        self._max_provider_errors = max_consecutive_provider_errors
+        self._clock = clock
+        self._started_at = clock()
+        self._deadline = self._started_at + self._timeout_seconds
+
+        self._llm_calls = 0
+        self._provider_errors = 0
+        self._patch_attempts = 0
+        self._attempt_window: float | None = None
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        max_consecutive_provider_errors: int = MAX_CONSECUTIVE_PROVIDER_ERRORS,
+        clock: Clock = time.monotonic,
+    ) -> ScanBudget:
+        """Build the budget of a scan from the settings of the process."""
+        return cls(
+            timeout_seconds=settings.total_scan_timeout_seconds,
+            max_llm_calls=settings.max_llm_calls,
+            max_patch_attempts=settings.max_patch_attempts,
+            max_consecutive_provider_errors=max_consecutive_provider_errors,
+            clock=clock,
+        )
+
+    # --- Time --------------------------------------------------------------
+
+    @property
+    def deadline(self) -> float:
+        """The monotonic time the scan ends at."""
+        return self._deadline
+
+    @property
+    def elapsed_seconds(self) -> float:
+        """The time the scan has used so far."""
+        return max(0.0, self._clock() - self._started_at)
+
+    @property
+    def remaining_seconds(self) -> float:
+        """The time the scan has left, never below zero."""
+        return max(0.0, self._deadline - self._clock())
+
+    def check_time(self) -> None:
+        """Raise `ScanTimeoutError` when the scan is out of time."""
+        if self.remaining_seconds <= 0:
+            raise ScanTimeoutError(
+                f"the scan used its whole budget of {self._timeout_seconds:g} seconds"
+            )
+
+    # --- Stages ------------------------------------------------------------
+
+    def stage_allotment(self, stage: StageName) -> float:
+        """The seconds the stage may use, a share of the remaining time.
+
+        The patch stages split the window of the patch attempt they belong to,
+        so that the attempts do not eat each other's time: over the planned
+        attempts each of them still owns its share of the time the patch phase
+        started with.
+        """
+        share = STAGE_SHARES[stage]
+        if stage in ("remediation", "verification") and self._attempt_window is not None:
+            return share / PATCH_PHASE_SHARE * self._attempt_window
+        return share * self.remaining_seconds
+
+    def stage_deadline(self, stage: StageName) -> float:
+        """The monotonic time the stage must be finished by."""
+        return self._clock() + self.stage_allotment(stage)
+
+    # --- LLM calls ---------------------------------------------------------
+
+    @property
+    def llm_calls(self) -> int:
+        """The LLM calls the scan has made."""
+        return self._llm_calls
+
+    @property
+    def llm_calls_left(self) -> int:
+        """The LLM calls the scan may still make."""
+        return max(0, self._max_llm_calls - self._llm_calls)
+
+    def record_llm_call(self) -> int:
+        """Count one LLM call and raise when the scan used all of them."""
+        self.check_time()
+        if self._llm_calls >= self._max_llm_calls:
+            raise LLMCallLimitError(
+                f"the scan used all {self._max_llm_calls} LLM calls it was allowed"
+            )
+        self._llm_calls += 1
+        return self._llm_calls
+
+    # --- Provider errors ---------------------------------------------------
+
+    @property
+    def consecutive_provider_errors(self) -> int:
+        """The provider errors in a row, without a success in between."""
+        return self._provider_errors
+
+    def record_provider_error(self) -> int:
+        """Count one provider error and raise when too many happened in a row."""
+        self.check_time()
+        self._provider_errors += 1
+        if self._provider_errors >= self._max_provider_errors:
+            raise LLMProviderError(f"the provider failed {self._provider_errors} times in a row")
+        return self._provider_errors
+
+    def record_provider_success(self) -> None:
+        """Forget the provider errors that a success interrupted."""
+        self._provider_errors = 0
+
+    # --- Patch attempts ----------------------------------------------------
+
+    @property
+    def patch_attempts(self) -> int:
+        """The patch attempts the scan has started."""
+        return self._patch_attempts
+
+    @property
+    def patch_attempts_left(self) -> int:
+        """The patch attempts the scan may still start."""
+        return max(0, self._max_patch_attempts - self._patch_attempts)
+
+    @property
+    def attempt_window_seconds(self) -> float:
+        """The seconds one patch attempt may use.
+
+        The window is reserved when the first attempt starts: the patch phase
+        owns a share of the time that was left then, split over the attempts
+        the scan planned. Reserving it up front is what keeps two attempts with
+        one fresh sandbox each from fitting by accident: the second attempt
+        knows how much time it needs before it starts.
+        """
+        if self._attempt_window is None:
+            return 0.0
+        return self._attempt_window
+
+    def can_start_patch_attempt(self) -> bool:
+        """Tell whether another patch attempt fits in the time that is left.
+
+        False once the scan used every attempt it was allowed, or once the time
+        that is left is shorter than the window of one attempt. This is the
+        point where no further retry starts.
+        """
+        if self.patch_attempts_left <= 0:
+            return False
+        if self.remaining_seconds <= 0:
+            return False
+        window = self.attempt_window_seconds or self._planned_attempt_window()
+        return self.remaining_seconds >= window
+
+    def _planned_attempt_window(self) -> float:
+        """The window an attempt would get if it started now."""
+        if self._max_patch_attempts <= 0:
+            return 0.0
+        return self.remaining_seconds * PATCH_PHASE_SHARE / self._max_patch_attempts
+
+    def record_patch_attempt(self) -> int:
+        """Start a patch attempt and return its number, counting from one.
+
+        Raises `ScanTimeoutError` when the attempt does not fit in the time
+        that is left, and `ScanBudgetError` when the scan used every attempt.
+        """
+        self.check_time()
+        if self._patch_attempts >= self._max_patch_attempts:
+            raise ScanBudgetError(
+                f"the scan used all {self._max_patch_attempts} patch attempts it was allowed"
+            )
+        if not self.can_start_patch_attempt():
+            raise ScanTimeoutError("the time that is left is too short for another patch attempt")
+        if self._attempt_window is None:
+            self._attempt_window = self._planned_attempt_window()
+        self._patch_attempts += 1
+        return self._patch_attempts
+
+    def __repr__(self) -> str:
+        """The state of the budget, never the details of the scan."""
+        return (
+            f"ScanBudget(remaining={self.remaining_seconds:.1f}s, "
+            f"llm_calls={self._llm_calls}/{self._max_llm_calls}, "
+            f"patch_attempts={self._patch_attempts}/{self._max_patch_attempts}, "
+            f"provider_errors={self._provider_errors})"
+        )
