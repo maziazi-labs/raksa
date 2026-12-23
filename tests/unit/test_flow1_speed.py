@@ -4,9 +4,9 @@ Running this file directly prints the benchmark table:
 
     uv run --no-sync python tests/unit/test_flow1_speed.py
 
-Cold runs start a fresh `uv run --no-sync raksa check --fast` process each time.
-Warm runs invoke the Typer app in one process, so they measure the check
-without interpreter and import start-up.
+Cold runs start a fresh `uv run --no-sync raksa check --fast` process each time
+(fresh interpreter and imports). Warm runs invoke the Typer app in one process,
+so they measure the check without interpreter and import start-up.
 """
 
 from __future__ import annotations
