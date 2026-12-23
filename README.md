@@ -81,6 +81,8 @@ docker build -t raksa . && docker run --rm -p 8080:8080 raksa
 | `docs/` | Contribution guide, agent rules, security policy, changelog and public guides |
 | `tests/` | `unit` (offline), `sandbox` (Docker), `e2e_eval` (real LLM and sandbox) |
 
+Connect Claude Code, Cursor or VS Code with the setup in [docs/public/mcp.md](docs/public/mcp.md).
+
 See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for the workflow and [SECURITY.md](docs/SECURITY.md)
 to report a vulnerability. AI coding agents must read [AGENTS.md](docs/AGENTS.md) first.
 
