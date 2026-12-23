@@ -92,6 +92,42 @@ def test_a_token_field_is_removed_from_the_body_of_an_idor_attack() -> None:
     assert body == {"name": "mallory", "nested": {}}
 
 
+def test_a_token_in_the_query_of_the_path_is_removed_from_an_idor_attack() -> None:
+    plan = _plan(_attack(path="/users/42?access_token=" + SECOND_VALUE))
+    guarded = validate_attack_plan(plan, routes=ROUTES)
+    assert len(guarded.attacks) == 1
+    assert guarded.attacks[0].path == "/users/42"
+    assert SECOND_VALUE not in str(guarded.model_dump())
+
+
+def test_the_other_parameters_of_the_path_are_kept() -> None:
+    plan = _plan(_attack(path="/users/42?page=2&access_token=" + SECOND_VALUE))
+    guarded = validate_attack_plan(plan, routes=ROUTES)
+    assert guarded.attacks[0].path == "/users/42?page=2"
+
+
+def test_the_fragment_of_the_path_is_dropped_from_an_idor_attack() -> None:
+    plan = _plan(_attack(path="/users/42#section"))
+    guarded = validate_attack_plan(plan, routes=ROUTES)
+    assert guarded.attacks[0].path == "/users/42"
+
+
+def test_every_removed_credential_is_counted_in_the_trace(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    plan = _plan(
+        _attack(
+            method="POST",
+            path="/users",
+            headers={},
+            body={"name": "mallory", "nested": {"api_key": SECOND_VALUE}},
+        )
+    )
+    with caplog.at_level(logging.INFO, logger="raksa.core.attack_guard"):
+        validate_attack_plan(plan, routes=ROUTES)
+    assert any(record.removed_credentials == 1 for record in caplog.records)
+
+
 def test_the_credential_of_a_sql_injection_attack_is_kept() -> None:
     """Only an idor attack loses its credential: the others need theirs."""
     plan = _plan(

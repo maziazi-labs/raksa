@@ -26,6 +26,7 @@ and four smoke requests per plan.
 from __future__ import annotations
 
 import re
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
@@ -244,26 +245,53 @@ def _without_credentials(spec: HttpAttackSpec) -> HttpAttackSpec:
 
     The harness sets tenant A's credentials itself, so a plan that carries a
     token proves nothing: it is a legitimate read of another tenant's record.
+    A path that carries its own query is cleaned as well, because a token in
+    the path is a token the client sends.
     """
     if spec.vuln_class != "idor":
         return spec
     headers = {name: value for name, value in spec.headers.items() if not _is_auth_name(name)}
     query = {name: value for name, value in spec.query.items() if not _is_auth_name(name)}
+    path, removed_from_path = _path_without_credentials(spec.path)
     body = _without_body_credentials(spec.body)
     removed = (
         len(spec.headers)
         - len(headers)
         + len(spec.query)
         - len(query)
+        + removed_from_path
         + _removed_fields(spec.body, body)
     )
     if removed:
         LOGGER.info(
             "removed %s credential field(s) from an idor attack",
             removed,
-            extra={"removed_credentials": removed, "drop_path": preview(spec.path)},
+            extra={"removed_credentials": removed, "drop_path": preview(path)},
         )
-    return spec.model_copy(update={"headers": headers, "query": query, "body": body})
+    return spec.model_copy(update={"path": path, "headers": headers, "query": query, "body": body})
+
+
+def _path_without_credentials(path: str) -> tuple[str, int]:
+    """Remove the credential parameters of a path that carries its own query.
+
+    The remaining parameters keep their own encoding: only the credentials are
+    taken out. The fragment is dropped, because a client never sends it.
+    """
+    without_fragment = path.split("#", 1)[0]
+    base, separator, query = without_fragment.partition("?")
+    if not separator:
+        return base, 0
+    kept: list[str] = []
+    removed = 0
+    for parameter in query.split("&"):
+        name, _, _value = parameter.partition("=")
+        if _is_auth_name(urllib.parse.unquote_plus(name)):
+            removed += 1
+            continue
+        kept.append(parameter)
+    if not kept:
+        return base, removed
+    return f"{base}?{'&'.join(kept)}", removed
 
 
 def _is_auth_name(name: str) -> bool:
@@ -296,9 +324,16 @@ def _without_body_credentials(body: Any) -> Any:
 
 
 def _removed_fields(body: Any, stripped: Any) -> int:
-    """The number of fields that the body lost."""
+    """The number of fields that the body lost, at any depth."""
     if isinstance(body, Mapping) and isinstance(stripped, Mapping):
-        return len(body) - len(stripped)
+        removed = len(body) - len(stripped)
+        for name, value in body.items():
+            if name not in stripped:
+                continue
+            removed += _removed_fields(value, stripped[name])
+        return removed
+    if isinstance(body, list) and isinstance(stripped, list):
+        return sum(_removed_fields(value, kept) for value, kept in zip(body, stripped, strict=True))
     return 0
 
 
