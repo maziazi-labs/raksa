@@ -12,11 +12,13 @@ Rules:
 * an editable, VCS, URL or local entry cannot be looked up on PyPI, so it is
   reported as an entry to skip instead of as a package;
 * ``-r`` and ``-c`` include another file, but only when that file stays inside
-  the workspace: a manifest never reads a file outside of it.
+  the workspace: a manifest never reads a file outside of it;
+* a line that cannot be understood names no package and is ignored.
 """
 
 import re
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -95,17 +97,17 @@ class ManifestResult(BaseModel):
     """The entries that are not packages on PyPI."""
 
     ignored_includes: list[str] = Field(default_factory=list)
-    """The ``-r`` and ``-c`` lines that were not read because they point outside
-    of the workspace."""
+    """The lines and files that were not read because they point outside of the
+    workspace, or that could not be read at all."""
 
     def add_package(self, name: str) -> None:
         """Record a package name, keeping the list free of duplicates."""
-        if name and name not in self.packages:
+        if _NAME_RE.match(name) and name not in self.packages:
             self.packages.append(name)
 
     def add_skipped(self, kind: SkipKind, name: str, source: str) -> None:
         """Record an entry that cannot be looked up on PyPI."""
-        if not name:
+        if not _NAME_RE.match(name):
             return
         entry = SkippedEntry(name=name, kind=kind, source=source)
         if entry not in self.skipped:
@@ -163,8 +165,8 @@ def parse_manifests(root: Path | str) -> ManifestResult:
 def parse_requirements(path: Path | str, *, workspace: Path | str | None = None) -> ManifestResult:
     """Read the packages of a ``requirements.txt`` file.
 
-    ``workspace`` is the boundary of the read: an included file that leaves it
-    is not read. It defaults to the directory of the file itself.
+    ``workspace`` is the boundary of the read: a file that resolves outside of
+    it is not read. It defaults to the directory of the file itself.
     """
     file = Path(path)
     boundary = _boundary(workspace, file.parent)
@@ -184,7 +186,13 @@ def parse_pyproject(path: Path | str, *, workspace: Path | str | None = None) ->
     file = Path(path)
     boundary = _boundary(workspace, file.parent)
     try:
-        text = file.read_text(encoding="utf-8")
+        resolved = file.resolve()
+    except OSError:
+        raise ManifestError(f"{file.name} cannot be read") from None
+    if not resolved.is_relative_to(boundary):
+        return ManifestResult(ignored_includes=[file.name])
+    try:
+        text = file.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         raise ManifestError(f"{file.name} cannot be read") from None
     try:
@@ -209,29 +217,33 @@ def _read_requirements(
     seen: set[Path],
     *,
     strict: bool,
-) -> None:
+) -> bool:
     """Add the packages of one requirements file to the result.
 
     ``seen`` holds the files that were read already, so two files that include
-    each other do not loop.
+    each other do not loop. Returns whether the file was read.
     """
     try:
         resolved = file.resolve()
     except OSError:
         if strict:
             raise ManifestError(f"{file.name} cannot be read") from None
-        return
+        return False
+    if not resolved.is_relative_to(boundary):
+        if strict:
+            result.ignored_includes.append(file.name)
+        return False
     if resolved in seen:
-        return
+        return True
     seen.add(resolved)
     try:
-        text = file.read_text(encoding="utf-8")
+        text = file.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         if strict:
             raise ManifestError(f"{file.name} cannot be read") from None
-        return
+        return False
     source = _source_of(file, boundary)
-    for line in text.splitlines():
+    for line in _logical_lines(text):
         entry = _strip_comment(line).strip()
         if not entry:
             continue
@@ -243,6 +255,26 @@ def _read_requirements(
             result.add_package(name)
         elif kind != "unknown":
             result.add_skipped(kind, name, source)
+    return True
+
+
+def _logical_lines(text: str) -> Iterator[str]:
+    """The lines of a requirements file, with ``\\`` continuations joined.
+
+    ``pip-compile --generate-hashes`` writes one requirement over several
+    lines, with the backslash as the continuation mark.
+    """
+    pending = ""
+    for raw in text.splitlines():
+        stripped = raw.rstrip()
+        continues = stripped.endswith("\\")
+        part = stripped[:-1] if continues else stripped
+        pending = f"{pending} {part.strip()}" if pending else part.strip()
+        if not continues:
+            yield pending
+            pending = ""
+    if pending:
+        yield pending
 
 
 def _read_option(
@@ -262,8 +294,23 @@ def _read_option(
         _include(argument, file.parent, boundary, result, seen)
         return
     if option in {"-e", "--editable"}:
-        name = normalize_name(_name_from_source(argument))
+        name = normalize_name(_editable_name(argument, file.parent))
         result.add_skipped("editable", name, _source_of(file, boundary))
+
+
+def _editable_name(argument: str, directory: Path) -> str:
+    """The name of an editable entry.
+
+    ``-e .`` names the directory itself, so the last part of the path is not
+    enough: the path is resolved against the directory of the manifest.
+    """
+    name = _name_from_source(argument)
+    if name and name not in {".", ".."}:
+        return name
+    try:
+        return directory.joinpath(argument).resolve().name
+    except OSError:
+        return name
 
 
 def _split_option(entry: str) -> tuple[str, str]:
@@ -303,9 +350,10 @@ def _include(
     if not resolved.is_relative_to(boundary):
         result.ignored_includes.append(target)
         return
-    if not resolved.is_file():
-        return
-    _read_requirements(resolved, boundary, result, seen, strict=False)
+    if not resolved.is_file() or not _read_requirements(
+        resolved, boundary, result, seen, strict=False
+    ):
+        result.ignored_includes.append(target)
 
 
 def _strip_comment(line: str) -> str:
@@ -363,7 +411,12 @@ def _requirement_name(entry: str) -> str | None:
     words = head.split()
     if not words:
         return None
-    token = words[0].split("[", 1)[0]
+    first = words[0]
+    rest = head[len(first) :].strip()
+    if rest and not rest.startswith(("(", "[", "=", ">", "<", "!", "~", "-")):
+        # A bare word after the name is prose, not a requirement.
+        return None
+    token = first.split("[", 1)[0]
     for separator in _VERSION_SEPARATORS:
         token = token.split(separator, 1)[0]
     token = token.strip()
@@ -382,7 +435,7 @@ def _name_from_source(source: str) -> str:
     egg = _egg_name(source)
     if egg:
         return egg
-    without_fragment = source.split("#", 1)[0].strip()
+    without_fragment = source.split("#", 1)[0].strip().replace("\\", "/")
     candidate = without_fragment.rstrip("/").rsplit("/", 1)[-1]
     candidate = candidate.split("@", 1)[0]
     if candidate.endswith(".git"):
@@ -390,8 +443,11 @@ def _name_from_source(source: str) -> str:
     lowered = candidate.lower()
     for suffix in _ARCHIVE_SUFFIXES:
         if lowered.endswith(suffix):
-            candidate = _drop_version(candidate[: -len(suffix)])
-            break
+            stem = candidate[: -len(suffix)]
+            if suffix == ".whl":
+                # A wheel is name-version-python-abi-platform: keep the name.
+                return stem.split("-")[0]
+            return _drop_version(stem)
     return candidate
 
 
@@ -492,18 +548,12 @@ def _read_poetry_table(table: Any, source: str, result: ManifestResult) -> None:
             continue
         if isinstance(spec, dict):
             if "git" in spec:
-                result.add_skipped(
-                    "vcs", normalize_name(_name_from_source(str(spec["git"]))), source
-                )
+                result.add_skipped("vcs", normalize_name(name), source)
                 continue
             if "url" in spec:
-                result.add_skipped(
-                    "url", normalize_name(_name_from_source(str(spec["url"]))), source
-                )
+                result.add_skipped("url", normalize_name(name), source)
                 continue
             if "path" in spec:
-                result.add_skipped(
-                    "local", normalize_name(_name_from_source(str(spec["path"]))), source
-                )
+                result.add_skipped("local", normalize_name(name), source)
                 continue
         result.add_package(normalize_name(name))

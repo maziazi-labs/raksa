@@ -216,8 +216,9 @@ def test_pyproject_reads_the_poetry_tables(tmp_path: Path) -> None:
                 'python = "^3.12"',
                 'fastapi = "^0.121"',
                 'httpx = { version = "^0.28", optional = true }',
-                'demo = { git = "https://github.com/example/demo.git" }',
-                'other = { path = "../other" }',
+                'mydep = { git = "https://github.com/example/demo.git" }',
+                'other = { url = "https://example.com/other.tar.gz" }',
+                'localdep = { path = "../other" }',
                 "",
                 "[tool.poetry.group.dev.dependencies]",
                 'pytest = "^9"',
@@ -229,8 +230,9 @@ def test_pyproject_reads_the_poetry_tables(tmp_path: Path) -> None:
 
     assert result.packages == ["fastapi", "httpx", "pytest"]
     assert [(entry.name, entry.kind) for entry in result.skipped] == [
-        ("other", "local"),
-        ("demo", "vcs"),
+        ("localdep", "local"),
+        ("other", "url"),
+        ("mydep", "vcs"),
     ]
 
 
@@ -268,3 +270,78 @@ def test_the_result_is_stable(tmp_path: Path) -> None:
     second = parse_manifests(tmp_path)
 
     assert first == second
+
+
+def test_a_backslash_continuation_joins_hash_and_marker_lines(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "requirements.txt",
+        "\n".join(
+            [
+                "pydantic==2.12 \\",
+                "    --hash=sha256:aa \\",
+                "    --hash=sha256:bb",
+                "httpx>=0.28 \\",
+                "    ; python_version >= '3.12'",
+            ]
+        ),
+    )
+
+    result = parse_requirements(path)
+
+    assert result.packages == ["httpx", "pydantic"]
+    assert result.skipped == []
+
+
+def test_a_utf8_bom_does_not_hide_the_first_package(tmp_path: Path) -> None:
+    requirements = _write(tmp_path, "requirements.txt", "fastapi\nrequests\n")
+    requirements.write_bytes(b"\xef\xbb\xbf" + requirements.read_bytes())
+    pyproject = _write(tmp_path, "pyproject.toml", '[project]\ndependencies = ["httpx"]\n')
+    pyproject.write_bytes(b"\xef\xbb\xbf" + pyproject.read_bytes())
+
+    result = parse_manifests(tmp_path)
+
+    assert result.packages == ["fastapi", "httpx", "requests"]
+
+
+def test_a_symlink_leaving_the_workspace_is_never_read(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "outside-requirements.txt"
+    outside.write_text("leaked-package\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").symlink_to(outside)
+    outside_pyproject = tmp_path.parent / "outside-pyproject.toml"
+    outside_pyproject.write_text('[project]\ndependencies = ["leaked-too"]\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").symlink_to(outside_pyproject)
+
+    result = parse_manifests(tmp_path)
+
+    assert result.packages == []
+    assert result.ignored_includes == ["pyproject.toml", "requirements.txt"]
+
+
+def test_an_editable_dot_names_the_manifest_directory(tmp_path: Path) -> None:
+    path = _write(tmp_path, "requirements.txt", "-e .\n.\n")
+
+    result = parse_requirements(path)
+
+    assert result.packages == []
+    assert [(entry.name, entry.kind) for entry in result.skipped] == [
+        (tmp_path.name.lower().replace("_", "-"), "editable")
+    ]
+
+
+def test_a_missing_include_is_recorded(tmp_path: Path) -> None:
+    path = _write(tmp_path, "requirements.txt", "-r nope.txt\n")
+
+    result = parse_requirements(path)
+
+    assert result.packages == []
+    assert result.ignored_includes == ["nope.txt"]
+
+
+def test_prose_lines_name_no_package(tmp_path: Path) -> None:
+    path = _write(tmp_path, "requirements.txt", "weird line here\n???\n")
+
+    result = parse_requirements(path)
+
+    assert result.packages == []
+    assert result.skipped == []
