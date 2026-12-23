@@ -304,6 +304,29 @@ def test_a_substitution_of_a_constant_is_not_a_sink() -> None:
     assert sinks == []
 
 
+def test_a_substitution_of_a_tuple_of_constants_is_not_a_sink() -> None:
+    """A tuple of constants that is substituted keeps the query a constant."""
+    sinks = _sinks(
+        "def handler(cursor):\n"
+        '    query = "SELECT * FROM users WHERE id = %s AND name = %s"\n'
+        '    query %= ("1", "ada")\n'
+        "    cursor.execute(query)\n"
+    )
+    assert sinks == []
+
+
+def test_a_substitution_of_a_tuple_with_a_value_is_a_sink() -> None:
+    """A tuple that carries a value builds the query it is substituted into."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users WHERE id = %s AND name = %s"\n'
+        '    query %= (user_id, "ada")\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 4
+
+
 def test_a_query_that_reads_itself_with_a_value_is_a_sink() -> None:
     sinks = _sinks(
         "def handler(cursor, user_id):\n"

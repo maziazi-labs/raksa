@@ -156,6 +156,11 @@ class _Resolver:
             return _Kind.UNKNOWN
         if isinstance(node, ast.Constant):
             return _Kind.CONSTANT if isinstance(node.value, str) else _Kind.UNKNOWN
+        if isinstance(node, ast.Tuple | ast.List):
+            # A tuple or a list of constants holds no value that changes.
+            if all(isinstance(element, ast.Constant) for element in node.elts):
+                return _Kind.CONSTANT
+            return _Kind.UNKNOWN
         if isinstance(node, ast.JoinedStr):
             return _Kind.BUILT
         if isinstance(node, ast.BinOp):
