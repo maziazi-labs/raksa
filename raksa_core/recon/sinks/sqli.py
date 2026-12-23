@@ -158,9 +158,7 @@ class _Resolver:
             return _Kind.CONSTANT if isinstance(node.value, str) else _Kind.UNKNOWN
         if isinstance(node, ast.Tuple | ast.List):
             # A tuple or a list of constants holds no value that changes.
-            if all(isinstance(element, ast.Constant) for element in node.elts):
-                return _Kind.CONSTANT
-            return _Kind.UNKNOWN
+            return _Kind.CONSTANT if _is_constant(node) else _Kind.UNKNOWN
         if isinstance(node, ast.JoinedStr):
             return _Kind.BUILT
         if isinstance(node, ast.BinOp):
@@ -351,3 +349,16 @@ def _attribute_name(node: ast.expr) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     return None
+
+
+def _is_constant(node: ast.expr) -> bool:
+    """Whether an expression holds a value that never changes.
+
+    A tuple or a list of constants holds constants too, however deep they
+    are nested.
+    """
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Tuple | ast.List):
+        return all(_is_constant(element) for element in node.elts)
+    return False
