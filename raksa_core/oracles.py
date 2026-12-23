@@ -7,7 +7,6 @@ import binascii
 import html
 import re
 from collections.abc import Iterator, Sequence
-from functools import lru_cache
 from typing import Final
 from urllib.parse import quote, unquote
 
@@ -63,9 +62,10 @@ def captured_canaries(responses: Sequence[ProbeResult], canaries: CanarySet) -> 
     if not values:
         return []
     forms = {value: _forms_of(value) for value in values}
+    decoded_runs: dict[str, str] = {}
     captured: set[str] = set()
     for text in _response_texts(responses):
-        for haystack in _haystacks(text):
+        for haystack in _haystacks(text, decoded_runs):
             folded = haystack.lower()
             for value, needles in forms.items():
                 if any(needle in haystack or needle in folded for needle in needles):
@@ -89,7 +89,7 @@ def _response_texts(responses: Sequence[ProbeResult]) -> Iterator[str]:
                 yield value
 
 
-def _haystacks(text: str) -> set[str]:
+def _haystacks(text: str, decoded_runs: dict[str, str]) -> set[str]:
     """Return the text and every decoded form of it.
 
     The forms are the text itself, the text without its percent escapes,
@@ -102,7 +102,7 @@ def _haystacks(text: str) -> set[str]:
     for _ in range(MAX_DECODE_PASSES):
         produced: set[str] = set()
         for item in frontier:
-            produced |= _decodings(item)
+            produced |= _decodings(item, decoded_runs)
         produced -= seen
         if not produced:
             break
@@ -111,13 +111,13 @@ def _haystacks(text: str) -> set[str]:
     return seen
 
 
-def _decodings(text: str) -> set[str]:
+def _decodings(text: str, decoded_runs: dict[str, str]) -> set[str]:
     """Return the decoded forms of one text."""
     return {
         unquote(text),
         html.unescape(text),
         _unescape_json(text),
-        _decode_base64(text),
+        _decode_base64(text, decoded_runs),
     }
 
 
@@ -132,7 +132,7 @@ def _unescape_json(text: str) -> str:
     return JSON_UNICODE_ESCAPE.sub(lambda match: chr(int(match.group(1), 16)), folded)
 
 
-def _decode_base64(text: str) -> str:
+def _decode_base64(text: str, decoded_runs: dict[str, str]) -> str:
     """Return the base64 blobs the text carries, decoded.
 
     A blob is a run of base64 characters. The text is also read without its
@@ -142,12 +142,11 @@ def _decode_base64(text: str) -> str:
     decoded: list[str] = []
     for source in (text, WHITESPACE.sub("", text)):
         for match in BASE64_RUN.finditer(source):
-            decoded.append(_decode_base64_run(match.group(0)))
+            decoded.append(_decode_base64_run(match.group(0), decoded_runs))
     return "\n".join(decoded)
 
 
-@lru_cache(maxsize=64)
-def _decode_base64_run(run: str) -> str:
+def _decode_base64_run(run: str, decoded_runs: dict[str, str]) -> str:
     """Return one base64 run decoded, in every alphabet and offset that fits it.
 
     A run does not start at the start of the blob. A path, an identifier or
@@ -156,9 +155,14 @@ def _decode_base64_run(run: str) -> str:
     to a multiple of four characters, so every offset of the run is tried:
     the offset that lines up with the blob is the one that decodes it.
 
-    The result is cached: the same run is met again in the next decoding
-    pass, because a decoded blob holds the run it came from.
+    The result is kept in `decoded_runs`: the same run is met again in the
+    next decoding pass, because a decoded blob holds the run it came from.
+    The cache belongs to one call of `captured_canaries`, so no response of
+    one probe is held while another probe runs.
     """
+    cached = decoded_runs.get(run)
+    if cached is not None:
+        return cached
     parts: set[str] = set()
     for offset in range(4):
         piece = run[offset:]
@@ -171,7 +175,9 @@ def _decode_base64_run(run: str) -> str:
             except (binascii.Error, ValueError):
                 continue
             parts.add(raw.decode("latin-1"))
-    return "\n".join(sorted(parts))
+    decoded = "\n".join(sorted(parts))
+    decoded_runs[run] = decoded
+    return decoded
 
 
 def _forms_of(value: str) -> set[str]:
