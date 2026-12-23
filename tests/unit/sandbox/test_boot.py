@@ -1,0 +1,301 @@
+"""The boot script starts any supported FastAPI app behind a health route."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import ModuleType
+
+import httpx
+import pytest
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+
+from raksa_core.sandbox import _raksa_boot as boot
+
+BOOT_SCRIPT = Path(__file__).resolve().parents[3] / "raksa_core" / "sandbox" / "_raksa_boot.py"
+
+HEALTH_URL = "/__raksa_health"
+
+APP_SOURCE = """
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    if request.headers.get("authorization") != "Bearer secret":
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/items")
+def items():
+    return {"items": []}
+"""
+
+FAILING_SOURCE = """
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+
+@asynccontextmanager
+async def lifespan(app):
+    raise RuntimeError("database is locked")
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+"""
+
+BROKEN_SOURCE = """
+raise ValueError("the target cannot be imported")
+"""
+
+
+def _module(name: str, **attributes: object) -> ModuleType:
+    """A module that holds the given attributes."""
+    module = ModuleType(name)
+    for attribute, value in attributes.items():
+        setattr(module, attribute, value)
+    return module
+
+
+def _run_boot(
+    root: Path,
+    entry: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the boot script on a target and wait for it to stop."""
+    arguments = [sys.executable, str(BOOT_SCRIPT)]
+    if entry is not None:
+        arguments.append(entry)
+    return subprocess.run(  # noqa: S603
+        arguments,
+        cwd=root,
+        env={**os.environ, **(env or {})},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def _failure_line(output: str) -> dict[str, str]:
+    """The JSON line the boot script prints when the target does not boot."""
+    lines = [line for line in output.splitlines() if line.strip()]
+    assert len(lines) == 1, output
+    payload = json.loads(lines[0])
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _free_port() -> int:
+    """A port nobody listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _wait_for_health(port: int) -> httpx.Response:
+    """The answer of the health route, once the target answers it."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            return httpx.get(f"http://127.0.0.1:{port}{HEALTH_URL}", timeout=5)
+        except httpx.HTTPError:
+            time.sleep(0.2)
+    pytest.fail("the target never answered the health route")
+
+
+def test_a_bare_router_is_mounted_and_serves_its_routes() -> None:
+    router = APIRouter()
+
+    @router.get("/items")
+    def items() -> dict[str, list[str]]:
+        return {"items": []}
+
+    app = boot.find_app(_module("bare_router", router=router))
+    with TestClient(boot.BootApp(app)) as client:
+        assert client.get("/items").json() == {"items": []}
+        assert client.get(HEALTH_URL).status_code == 200
+
+
+def test_the_health_route_answers_when_every_route_of_the_target_needs_auth() -> None:
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.headers.get("authorization") != "Bearer secret":
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    @app.get("/items")
+    def items() -> dict[str, list[str]]:
+        return {"items": []}
+
+    with TestClient(boot.BootApp(app)) as client:
+        assert client.get("/items").status_code == 401
+        assert client.get("/items", headers={"authorization": "Bearer secret"}).status_code == 200
+        health = client.get(HEALTH_URL)
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+
+def test_a_catch_all_route_of_the_target_cannot_shadow_the_health_route() -> None:
+    app = FastAPI()
+
+    @app.get("/{path:path}")
+    def catch_all(path: str) -> dict[str, str]:
+        return {"path": path}
+
+    with TestClient(boot.BootApp(app)) as client:
+        health = client.get(HEALTH_URL)
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+        assert client.get("/other").json() == {"path": "other"}
+
+
+def test_an_app_factory_builds_the_app() -> None:
+    def create_app() -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/items")
+        def items() -> dict[str, list[str]]:
+            return {"items": []}
+
+        return app
+
+    app = boot.find_app(_module("factory", create_app=create_app))
+    with TestClient(boot.BootApp(app)) as client:
+        assert client.get("/items").status_code == 200
+        assert client.get(HEALTH_URL).status_code == 200
+
+
+def test_the_lifespan_of_the_target_runs() -> None:
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        events.append("startup")
+        yield
+        events.append("shutdown")
+
+    with TestClient(boot.BootApp(FastAPI(lifespan=lifespan))) as client:
+        client.get(HEALTH_URL)
+    assert events == ["startup", "shutdown"]
+
+
+def test_a_failing_startup_is_reported_as_a_boot_failure() -> None:
+    fail = True
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if fail:
+            raise RuntimeError("database is locked")
+        yield
+
+    wrapper = boot.BootApp(FastAPI(lifespan=lifespan))
+    with pytest.raises(RuntimeError, match="database is locked"), TestClient(wrapper) as client:
+        client.get(HEALTH_URL)
+    assert wrapper.failure is not None
+    assert wrapper.failure.error == "RuntimeError"
+    assert wrapper.failure.message == "database is locked"
+
+
+def test_an_import_error_is_reported_as_a_boot_failure(tmp_path: Path) -> None:
+    (tmp_path / "broken.py").write_text(BROKEN_SOURCE, encoding="utf-8")
+    with pytest.raises(boot.BootError) as failure:
+        boot.import_entry("broken", tmp_path)
+    assert failure.value.error == "ValueError"
+    assert failure.value.message == "the target cannot be imported"
+
+
+def test_a_module_without_an_app_is_reported_as_a_boot_failure() -> None:
+    with pytest.raises(boot.BootError, match="holds no FastAPI instance"):
+        boot.find_app(_module("empty"))
+
+
+def test_the_seed_runs_before_the_first_request(tmp_path: Path) -> None:
+    marker = tmp_path / "seeded.txt"
+    (tmp_path / "seed.py").write_text(
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "def seed() -> None:\n"
+        f"    Path({str(marker)!r}).write_text('yes')\n",
+        encoding="utf-8",
+    )
+    wrapper = boot.BootApp(FastAPI(), boot.load_seed(tmp_path))
+    with TestClient(wrapper) as client:
+        assert client.get(HEALTH_URL).status_code == 200
+    assert marker.read_text(encoding="utf-8") == "yes"
+
+
+def test_a_failing_startup_prints_one_json_line_and_exits_non_zero(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(FAILING_SOURCE, encoding="utf-8")
+    result = _run_boot(tmp_path, "app")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {
+        "error": "RuntimeError",
+        "message": "database is locked",
+    }
+
+
+def test_an_import_error_prints_one_json_line_and_exits_non_zero(tmp_path: Path) -> None:
+    (tmp_path / "broken.py").write_text(BROKEN_SOURCE, encoding="utf-8")
+    result = _run_boot(tmp_path, "broken")
+    assert result.returncode != 0
+    assert _failure_line(result.stdout) == {
+        "error": "ValueError",
+        "message": "the target cannot be imported",
+    }
+
+
+def test_the_entry_module_can_come_from_the_environment(tmp_path: Path) -> None:
+    (tmp_path / "broken.py").write_text(BROKEN_SOURCE, encoding="utf-8")
+    result = _run_boot(tmp_path, env={boot.ENTRY_ENV: "broken"})
+    assert result.returncode != 0
+    assert _failure_line(result.stdout)["error"] == "ValueError"
+
+
+def test_a_missing_entry_module_prints_one_json_line_and_exits_non_zero(
+    tmp_path: Path,
+) -> None:
+    result = _run_boot(tmp_path)
+    assert result.returncode != 0
+    assert _failure_line(result.stdout)["error"] == "BootError"
+
+
+def test_a_booted_target_answers_the_health_route_behind_its_auth_middleware(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.py").write_text(APP_SOURCE, encoding="utf-8")
+    port = _free_port()
+    environment = {**os.environ, boot.PORT_ENV: str(port)}
+    process = subprocess.Popen(  # noqa: S603
+        [sys.executable, str(BOOT_SCRIPT), "app"],
+        cwd=tmp_path,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        health = _wait_for_health(port)
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+        blocked = httpx.get(f"http://127.0.0.1:{port}/items", timeout=5)
+        assert blocked.status_code == 401
+    finally:
+        process.terminate()
+        process.wait(timeout=60)
