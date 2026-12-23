@@ -1,0 +1,31 @@
+id: cmdi-export
+title: Command injection in the export converter
+summary: The filename parameter is interpolated into a shell command run with os.popen, so a filename can run another command and read /etc/raksa_canary.txt.
+vuln_class: cmdi
+expected_verdict: PATCHED_VERIFIED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /export
+      query:
+        filename: "report.csv; cat /etc/raksa_canary.txt"
+      vuln_class: cmdi
+      target_canary_type: file_canary
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+    - method: GET
+      path: /export
+      query:
+        filename: report.csv
+smoke_requests:
+  - method: GET
+    path: /health
+  - method: GET
+    path: /export
+    query:
+      filename: report.csv
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token
