@@ -115,8 +115,14 @@ def _write_bundle(files: Mapping[str, str], root: Path) -> dict[str, Path]:
             LOGGER.warning("skipped %s: the path does not stay inside the target", name)
             continue
         path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            # Two keys of the bundle can fight over one path. The file that
+            # loses is skipped, the scan of the rest of the bundle goes on.
+            LOGGER.warning("skipped %s: %s", name, exc.strerror)
+            continue
         written[name] = path
     return written
 

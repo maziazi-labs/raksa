@@ -106,6 +106,12 @@ def test_a_bundle_without_python_files_gives_no_findings() -> None:
     assert scan_bandit(_bundle({"notes.txt": "nothing to scan\n"}, entry="notes.txt")) == []
 
 
+def test_two_keys_that_fight_over_one_path_do_not_stop_the_scan() -> None:
+    files = {"app/main.py": VULNERABLE, "app/main.py/other.py": VULNERABLE}
+    findings = scan_bandit(_bundle(files))
+    assert _by_test(findings, "B602")
+
+
 def test_the_same_bundle_always_gives_the_same_findings() -> None:
     files = {"app/main.py": VULNERABLE, "app/other.py": VULNERABLE}
     first = scan_bandit(_bundle(files))
