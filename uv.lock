@@ -2443,6 +2443,7 @@ dependencies = [
     { name = "fastmcp" },
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "pydantic-settings" },
     { name = "typer" },
 ]
 
@@ -2477,6 +2478,7 @@ requires-dist = [
     { name = "instructor", marker = "extra == 'gate'", specifier = ">=1.13" },
     { name = "openai", marker = "extra == 'gate'", specifier = ">=2.8" },
     { name = "pydantic", specifier = ">=2.12" },
+    { name = "pydantic-settings", specifier = ">=2.12" },
     { name = "typer", specifier = ">=0.20" },
     { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.38" },
 ]
