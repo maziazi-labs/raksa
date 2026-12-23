@@ -273,6 +273,64 @@ def test_a_rule_anchored_outside_the_target_does_not_reach_it(tmp_path: Path) ->
     assert "build/keep.py" in bundle.files
 
 
+def test_a_directory_rule_ignores_nested_directories(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    secrets = tmp_path / "app" / "secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "key.py").write_text("KEY = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("secrets/\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "app/secrets/key.py" not in bundle.files
+
+
+def test_an_anchored_rule_without_a_slash_ignores_only_the_root_file(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "models.py").write_text("M = 1\n", encoding="utf-8")
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "models.py").write_text("M = 2\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("/models.py\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "models.py" not in bundle.files
+    assert "pkg/models.py" in bundle.files
+
+
+def test_nested_ignore_rules_respect_directory_and_anchoring(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "models.py").write_text("M = 1\n", encoding="utf-8")
+    (app / "pkg").mkdir()
+    (app / "pkg" / "models.py").write_text("M = 2\n", encoding="utf-8")
+    (app / "secrets").mkdir()
+    (app / "secrets" / "key.py").write_text("KEY = 1\n", encoding="utf-8")
+    (app / ".gitignore").write_text("secrets/\n/models.py\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "app/secrets/key.py" not in bundle.files
+    assert "app/models.py" not in bundle.files
+    assert "app/pkg/models.py" in bundle.files
+
+
+def test_a_negation_cannot_reinclude_a_file_under_an_ignored_directory(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    directory = tmp_path / "d"
+    directory.mkdir()
+    (directory / "keep.py").write_text("KEEP = 1\n", encoding="utf-8")
+    (directory / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("d/\n!d/keep.py\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert "d/keep.py" not in bundle.files
+    assert "d/other.py" not in bundle.files
+
+
 def test_a_secret_in_raksa_yaml_does_not_reach_an_error(tmp_path: Path) -> None:
     _write_app(tmp_path)
     (tmp_path / "raksa.yaml").write_text(

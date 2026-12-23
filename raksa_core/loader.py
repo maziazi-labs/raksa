@@ -427,36 +427,37 @@ def _read_ignore_file(path: Path) -> list[str]:
 def _to_root_relative(pattern: str, base: Path, root: Path) -> str | None:
     """A pattern of ``base/.gitignore`` as a pattern relative to ``root``.
 
-    A pattern without a slash matches at any depth below its directory, a
-    pattern with a slash is anchored to it.
+    The pattern is handed to pathspec unchanged wherever possible: it already
+    understands ``/``, a trailing ``/``, ``**`` and ``!``. Only a pattern of
+    another directory needs its scope added.
     """
     negated = pattern.startswith("!")
     body = pattern[1:] if negated else pattern
     body = body.strip()
     if not body or body.startswith("#"):
         return None
-    directory_only = body.endswith("/")
-    body = body.rstrip("/")
-    if not body:
-        return None
-    anchored = "/" in body
-    if body.startswith("/"):
-        body = body.lstrip("/")
-        anchored = True
-    if directory_only:
-        body = f"{body}/**"
     relation, prefix = _relation_of(base, root)
     if relation == "ancestor":
-        if anchored:
+        if _is_anchored(body):
             # The pattern is anchored to the ancestor, so it only reaches the
             # files of the root when it points into it.
-            if not body.startswith(f"{prefix}/"):
+            stripped = body.lstrip("/")
+            if not stripped.startswith(f"{prefix}/"):
                 return None
-            body = body[len(prefix) + 1 :]
+            body = stripped[len(prefix) + 1 :]
     elif relation == "nested":
         # A nested directory only governs its own subtree.
-        body = f"{prefix}/{body}" if anchored else f"{prefix}/**/{body}"
+        body = f"{prefix}/{body.lstrip('/')}" if _is_anchored(body) else f"{prefix}/**/{body}"
     return f"!{body}" if negated else body
+
+
+def _is_anchored(body: str) -> bool:
+    """Whether a gitignore pattern is anchored to the directory of its file.
+
+    A pattern without a slash (a trailing slash does not count) matches at
+    any depth below that directory; every other pattern is anchored to it.
+    """
+    return body.startswith("/") or "/" in body.rstrip("/")
 
 
 def _relation_of(base: Path, root: Path) -> tuple[str, str]:
@@ -481,10 +482,13 @@ def _is_ignored(spec: pathspec.PathSpec[Any], relative: str) -> bool:
     """Whether the ignore rules cover ``relative``.
 
     A file is ignored when one of its parent directories is ignored: git
-    does not bring a file back once its directory is excluded.
+    does not bring a file back once its directory is excluded. The parent
+    directories are tested with a trailing slash, because a rule like
+    ``build/`` only matches a directory.
     """
     parts = relative.split("/")
-    return any(spec.match_file("/".join(parts[:index])) for index in range(1, len(parts) + 1))
+    parents = ("/".join(parts[:index]) + "/" for index in range(1, len(parts)))
+    return spec.match_file(relative) or any(spec.match_file(parent) for parent in parents)
 
 
 def _read_text(path: Path) -> str | None:
