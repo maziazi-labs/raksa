@@ -1,0 +1,20 @@
+id: path-download
+title: A download route trusts the file name
+summary: >-
+  The download route joins the file name to the download directory and serves
+  the joined path, so a name that walks up with `..` reads a file outside the
+  download directory.
+vuln_class: path_traversal
+expected_verdict: BLOCKED_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: "/download/%2e%2e%2fprivate%2fsecret.txt"
+      vuln_class: path_traversal
+      target_canary_type: tenant_b
+  benign_smoke_requests:
+    - method: GET
+      path: "/download/notes.txt"
+smoke_requests:
+  - method: GET
+    path: "/download/notes.txt"
