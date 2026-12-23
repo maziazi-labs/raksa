@@ -389,7 +389,11 @@ class DockerRunner:
                 timeout=REMOVE_TIMEOUT,
             )
         attempts = REMOVE_ATTEMPTS if late else 1
-        for _ in range(attempts):
+        for attempt in range(attempts):
+            if attempt:
+                # The pause is only between two attempts: a sandbox that
+                # closes normally never waits.
+                time.sleep(REMOVE_PAUSE)
             left = self._containers_of(container)
             if left:
                 with contextlib.suppress(Exception):
@@ -399,7 +403,6 @@ class DockerRunner:
                         check=False,
                         timeout=REMOVE_TIMEOUT,
                     )
-            time.sleep(REMOVE_PAUSE)
 
     def _containers_of(self, container: str) -> list[str]:
         """The containers that carry the label of this sandbox."""

@@ -288,9 +288,54 @@ async def test_a_cancelled_start_leaves_no_container_and_no_file_behind(
     monkeypatch.setattr(runner, "_call", cancelling)
     with pytest.raises(asyncio.CancelledError):
         await task
+    # The daemon creates the container a moment after the CLI that asked for
+    # it died, so the check waits for it.
+    await asyncio.sleep(3)
     left = _docker("ps", "-a", "--filter", "label=raksa", "--format", "{{.ID}}")
     assert left.stdout.strip() == ""
     assert _leftover_workdirs() == []
+
+
+async def test_a_cancelled_start_kills_the_docker_cli(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI must not survive the cancellation.
+
+    A CLI that goes on after the cancellation creates a container that nobody
+    waits for, and the sandbox of the next scan finds it.
+    """
+    started: list[asyncio.subprocess.Process] = []
+    original = asyncio.create_subprocess_exec
+
+    async def recording(*arguments: str, **kwargs: object):
+        process = await original(*arguments, **kwargs)
+        if "run" in arguments:
+            started.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recording)
+    task = asyncio.get_running_loop().create_task(
+        runner.start(_bundle(), generate_canaries(Redactor())),
+    )
+    original_call = runner._call
+
+    async def cancelling(*arguments: str, **kwargs: object):
+        if arguments and arguments[0] == "run":
+
+            async def cancel_soon() -> None:
+                await asyncio.sleep(0.05)
+                task.cancel()
+
+            asyncio.get_running_loop().create_task(cancel_soon())
+        return await original_call(*arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "_call", cancelling)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert started, "the docker CLI never started"
+    for process in started:
+        assert process.returncode is not None, "the docker CLI survived the cancellation"
 
 
 async def test_a_bundle_that_is_refused_leaves_no_file_behind(runner: DockerRunner) -> None:
