@@ -29,8 +29,8 @@ The package names in `raksa_core/sandbox/requirements.txt` are exactly
 `SANDBOX_MODULES` in `raksa_core/recon/imports.py`. A unit test
 (`tests/unit/sandbox/test_e2b_template.py`) compares them, so the scanner and
 the images cannot disagree about what the sandbox can import. The Docker
-sandbox image and the E2B template install the same file, which keeps the two
-images from drifting.
+sandbox image (#29) will install the same file, which keeps the two images from
+drifting.
 
 The image holds no target code and no canary value: the runner uploads the
 target and plants the canary values when it starts a sandbox.
@@ -78,7 +78,8 @@ the alias is `raksa-sandbox`:
 - It is the first argument of the `e2b template create` command above, which
   creates or updates the template in your E2B account.
 - It is `TEMPLATE_NAME` in `raksa_core/sandbox/e2b_template.py`. The E2B runner
-  passes that alias to `AsyncSandbox.create(..., allow_internet_access=False)`.
+  (#33) will pass that alias to
+  `AsyncSandbox.create(..., allow_internet_access=False)`.
 - The account's API key is configured as `E2B_API_KEY` in `.env` (see
   `.env.example` and `raksa_core/settings.py`).
 
