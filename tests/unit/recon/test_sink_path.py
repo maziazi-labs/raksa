@@ -254,6 +254,121 @@ def read(name: str) -> str:
     assert _calls(source) == ["open"]
 
 
+def test_an_except_handler_sees_the_names_the_body_bound() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    try:
+        number = name
+        int(number)
+    except ValueError:
+        return open(number).read()
+    return ""
+"""
+
+    assert _calls(source) == ["open"]
+
+
+def test_a_finally_block_sees_the_names_the_body_bound() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    try:
+        number = name
+    finally:
+        open(number).read()
+    return ""
+"""
+
+    assert _calls(source) == ["open"]
+
+
+def test_an_else_block_sees_the_names_the_body_bound() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    try:
+        number = name
+    except ValueError:
+        pass
+    else:
+        return open(number).read()
+    return ""
+"""
+
+    assert _calls(source) == ["open"]
+
+
+def test_a_loop_else_sees_the_names_the_body_bound() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(names: list[str]) -> str:
+    for name in names:
+        number = name
+    else:
+        return open(number).read()
+    return ""
+"""
+
+    assert _calls(source) == ["open"]
+
+
+def test_a_name_that_every_branch_rebinds_is_not_tainted_anymore() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    if name:
+        name = "index.html"
+    else:
+        name = "index.htm"
+    return open(name).read()
+"""
+
+    assert _sinks(source) == []
+
+
+def test_a_with_body_that_rebinds_a_name_clears_it() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    with open("/srv/listing") as listing:
+        name = listing.read()
+    return open(name).read()
+"""
+
+    assert _sinks(source) == []
+
+
 def test_a_function_that_is_not_a_route_handler_is_not_a_sink() -> None:
     assert _sinks(HELPER_PATH) == []
 

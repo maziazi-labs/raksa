@@ -19,6 +19,9 @@ from collections.abc import Iterator
 
 from raksa_core.schemas import SinkInfo
 
+# The names a scan knows: the tainted names and the path names.
+_State = tuple[set[str], set[str]]
+
 # Decorators that turn a function into a route handler. Their parameters come
 # from the request, so a parameter of such a function is a route parameter.
 _ROUTE_DECORATORS = frozenset(
@@ -294,9 +297,10 @@ class _HandlerScan:
     comes from the request. The path names hold a `pathlib.Path`. A name in
     both is a path that comes from the request.
 
-    A block that rebinds a name does not clear it. The name stays tainted
-    when any path through the block leaves it tainted, because the branch that
-    does not rebind it still runs.
+    A block that rebinds a name does not always clear it. The name stays
+    tainted when any path through the block leaves it tainted, because the
+    branch that does not rebind it still runs. A block that always runs, such
+    as the body of a `with`, leaves exactly the state it leaves behind.
     """
 
     def __init__(self, file: str, handler: str, imports: _Imports, module_paths: set[str]) -> None:
@@ -330,25 +334,35 @@ class _HandlerScan:
         for statement in body:
             self._read_statement(statement)
 
-    def _read_branches(self, bodies: list[list[ast.stmt]]) -> None:
-        """Read the branches of a statement and merge what they leave behind.
+    def _state(self) -> _State:
+        """Return the names the scan knows right now."""
+        return (set(self.tainted), set(self.paths))
 
-        Every branch starts from the same state. A name stays tainted after
-        the block when any branch leaves it tainted: the branch that does not
-        rebind it still runs.
-        """
-        tainted_before = set(self.tainted)
-        paths_before = set(self.paths)
-        tainted_after = set(tainted_before)
-        paths_after = set(paths_before)
-        for body in bodies:
-            self.tainted = set(tainted_before)
-            self.paths = set(paths_before)
-            self._read_body(body)
-            tainted_after |= self.tainted
-            paths_after |= self.paths
-        self.tainted = tainted_after
-        self.paths = paths_after
+    def _restore(self, state: _State) -> None:
+        """Set the names the scan knows."""
+        self.tainted = set(state[0])
+        self.paths = set(state[1])
+
+    def _run(self, body: list[ast.stmt], start: _State) -> _State:
+        """Read a block from a state and return the state it leaves behind."""
+        self._restore(start)
+        self._read_body(body)
+        return self._state()
+
+    @staticmethod
+    def _union(states: list[_State]) -> _State:
+        """Merge the states that the parts of a statement can leave behind."""
+        tainted: set[str] = set()
+        paths: set[str] = set()
+        for state in states:
+            tainted |= state[0]
+            paths |= state[1]
+        return (tainted, paths)
+
+    @staticmethod
+    def _join(first: _State, second: _State) -> _State:
+        """Merge two states."""
+        return (first[0] | second[0], first[1] | second[1])
 
     def _read_statement(self, statement: ast.stmt) -> None:
         """Read one statement and everything it contains."""
@@ -375,22 +389,73 @@ class _HandlerScan:
             tainted = self._is_tainted(statement.iter)
             is_path = self._is_path(statement.iter)
             self._bind(statement.target, tainted, is_path)
-            self._read_branches([statement.body, statement.orelse])
-        elif isinstance(statement, ast.If | ast.While):
-            self._read_branches([statement.body, statement.orelse])
+            self._read_loop(statement)
+        elif isinstance(statement, ast.If):
+            self._read_if(statement)
+        elif isinstance(statement, ast.While):
+            self._read_loop(statement)
         elif isinstance(statement, ast.With | ast.AsyncWith):
             for item in statement.items:
                 if item.optional_vars is not None:
                     tainted = self._is_tainted(item.context_expr)
                     is_path = self._is_path(item.context_expr)
                     self._bind(item.optional_vars, tainted, is_path)
-            self._read_branches([statement.body])
+            # The body of a `with` always runs, so it leaves the state it
+            # leaves behind.
+            self._restore(self._run(statement.body, self._state()))
         elif isinstance(statement, ast.Try | ast.TryStar):
-            bodies = [statement.body, statement.orelse, statement.finalbody]
-            bodies.extend(handler.body for handler in statement.handlers)
-            self._read_branches(bodies)
+            self._read_try(statement)
         elif isinstance(statement, ast.Match):
-            self._read_branches([case.body for case in statement.cases])
+            self._read_match(statement)
+
+    def _read_if(self, statement: ast.If) -> None:
+        """Read an `if` and merge what its two branches leave behind.
+
+        The branches are alternatives, so they start from the same state. A
+        name stays tainted after the block when any branch leaves it tainted:
+        the branch that does not rebind it still runs.
+        """
+        before = self._state()
+        body_exit = self._run(statement.body, before)
+        else_exit = self._run(statement.orelse, before)
+        self._restore(self._union([body_exit, else_exit]))
+
+    def _read_loop(self, statement: ast.For | ast.AsyncFor | ast.While) -> None:
+        """Read a loop and merge what its body and its `else` leave behind.
+
+        The `else` of a loop runs after the body, so it starts from the state
+        the body leaves behind as well.
+        """
+        before = self._state()
+        body_exit = self._run(statement.body, before)
+        else_exit = self._run(statement.orelse, self._join(before, body_exit))
+        self._restore(self._union([else_exit, body_exit]))
+
+    def _read_try(self, statement: ast.Try | ast.TryStar) -> None:
+        """Read a `try` in the order its parts run.
+
+        The body runs first. A handler runs after the body raised, so it sees
+        the names the body bound. The `else` runs after the body finished
+        without raising. The `finally` runs after every one of them.
+        """
+        before = self._state()
+        body_exit = self._run(statement.body, before)
+        handler_exits = [
+            self._run(handler.body, self._join(before, body_exit)) for handler in statement.handlers
+        ]
+        else_exit = self._run(statement.orelse, body_exit)
+        exits = self._union([self._join(before, body_exit), else_exit, *handler_exits])
+        self._restore(self._run(statement.finalbody, exits))
+
+    def _read_match(self, statement: ast.Match) -> None:
+        """Read a `match` and merge what its cases leave behind.
+
+        A `match` that matches no case leaves the state it found, so the
+        state before the statement is part of the merge.
+        """
+        before = self._state()
+        case_exits = [self._run(case.body, before) for case in statement.cases]
+        self._restore(self._union([before, *case_exits]))
 
     def _read_walrus(self, statement: ast.stmt) -> None:
         """Bind the names that a walrus operator creates inside a statement."""
