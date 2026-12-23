@@ -10,7 +10,9 @@ itself is tested against a daemon that cannot answer.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -103,6 +105,19 @@ def _docker(*arguments: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+def _leftover_workdirs() -> list[Path]:
+    """The sandbox directories left on the host."""
+    bases = [Path(tempfile.gettempdir()), Path.home() / ".cache" / "raksa" / "sandbox"]
+    override = os.environ.get("RAKSA_SANDBOX_WORKDIR")
+    if override:
+        bases.insert(0, Path(override))
+    leftovers: list[Path] = []
+    for base in bases:
+        if base.is_dir():
+            leftovers.extend(sorted(path for path in base.glob("raksa-sandbox-*") if path.is_dir()))
+    return leftovers
 
 
 def _daemon_answers() -> bool:
@@ -248,6 +263,44 @@ async def test_the_seed_of_the_target_runs_before_the_first_request(
         assert json.loads(results[0].body) == {"value": "seeded"}
     finally:
         await running.close()
+
+
+async def test_a_cancelled_start_leaves_no_container_and_no_file_behind(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canaries = generate_canaries(Redactor())
+    task = asyncio.get_running_loop().create_task(runner.start(_bundle(), canaries))
+    original = runner._call
+
+    async def cancelling(*arguments: str, **kwargs: object):
+        if arguments and arguments[0] == "run":
+
+            async def cancel_soon() -> None:
+                # The cancel has to land while the CLI is running: a cancel
+                # before it starts leaves nothing behind.
+                await asyncio.sleep(0.05)
+                task.cancel()
+
+            asyncio.get_running_loop().create_task(cancel_soon())
+        return await original(*arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "_call", cancelling)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    left = _docker("ps", "-a", "--filter", "label=raksa", "--format", "{{.ID}}")
+    assert left.stdout.strip() == ""
+    assert _leftover_workdirs() == []
+
+
+async def test_a_bundle_that_is_refused_leaves_no_file_behind(runner: DockerRunner) -> None:
+    bundle = TargetBundle(
+        files={"main.py": APP, "../evil.py": "print('evil')"},
+        entry_file="main.py",
+    )
+    with pytest.raises(SandboxBootError):
+        await runner.start(bundle, generate_canaries(Redactor()))
+    assert _leftover_workdirs() == []
 
 
 async def test_a_target_that_does_not_boot_is_a_boot_error(runner: DockerRunner) -> None:

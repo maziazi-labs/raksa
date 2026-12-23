@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess  # nosec B404
 import tempfile
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -121,6 +122,12 @@ POLL_INTERVAL: Final = 0.25
 REMOVE_TIMEOUT: Final = 10.0
 """How long the removal of a container may take."""
 
+REMOVE_ATTEMPTS: Final = 6
+"""How often the removal looks for a container the daemon created late."""
+
+REMOVE_PAUSE: Final = 0.25
+"""How long the removal waits between two attempts."""
+
 MESSAGE_LIMIT: Final = 200
 """How much of a message of the target reaches the report."""
 
@@ -196,7 +203,9 @@ class DockerRunner:
             )
             await session.wait_until_healthy(self._boot_timeout)
         except BaseException:
-            self._remove_container(container)
+            # The daemon may still create the container of a start that was
+            # cancelled, so the removal waits for it.
+            self._remove_container(container, late=True)
             workdir.remove()
             raise
         return session
@@ -229,9 +238,10 @@ class DockerRunner:
         if self._base is not None:
             return self._base
         for candidate in _base_candidates():
-            if await self._daemon_sees(candidate):
-                self._base = candidate
-                return candidate
+            resolved = candidate.resolve()
+            if await self._daemon_sees(resolved):
+                self._base = resolved
+                return resolved
         raise SandboxUnavailableError(
             "the docker daemon cannot see any of the directories of this host; "
             f"set {WORKDIR_ENV} to a directory the daemon shares"
@@ -248,7 +258,7 @@ class DockerRunner:
                 "--rm",
                 "--network=none",
                 "--volume",
-                f"{probe.resolve()}:/probe:ro",
+                f"{probe}:/probe:ro",
                 "--entrypoint",
                 "python",
                 self._image,
@@ -359,12 +369,17 @@ class DockerRunner:
         text = (out + b"\n" + err).decode("utf-8", errors="replace")
         return SandboxBootError(redactor.redact(_boot_message(text)))
 
-    def _remove_container(self, container: str) -> None:
-        """Remove the container of the sandbox.
+    def _remove_container(self, container: str, *, late: bool = False) -> None:
+        """Remove the container of the sandbox, by name and by label.
 
         The removal is synchronous on purpose: a sandbox that is torn down
         while the task is being cancelled has to be gone anyway, and a call
         that awaits would be cancelled with it.
+
+        The daemon can create the container after the CLI that asked for it
+        died, so the removal looks for the label of this sandbox and repeats
+        while a container of it is still there. `late` says that the daemon
+        may still be busy: the removal then waits for it.
         """
         with contextlib.suppress(Exception):
             subprocess.run(  # noqa: S603  # nosec B603
@@ -373,6 +388,31 @@ class DockerRunner:
                 check=False,
                 timeout=REMOVE_TIMEOUT,
             )
+        attempts = REMOVE_ATTEMPTS if late else 1
+        for _ in range(attempts):
+            left = self._containers_of(container)
+            if left:
+                with contextlib.suppress(Exception):
+                    subprocess.run(  # noqa: S603  # nosec B603
+                        [self._binary, "rm", "--force", *left],
+                        capture_output=True,
+                        check=False,
+                        timeout=REMOVE_TIMEOUT,
+                    )
+            time.sleep(REMOVE_PAUSE)
+
+    def _containers_of(self, container: str) -> list[str]:
+        """The containers that carry the label of this sandbox."""
+        with contextlib.suppress(Exception):
+            result = subprocess.run(  # noqa: S603  # nosec B603
+                [self._binary, "ps", "-aq", "--filter", f"label={LABEL_SANDBOX}={container}"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=REMOVE_TIMEOUT,
+            )
+            return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        return []
 
     async def _call(
         self,
@@ -395,13 +435,15 @@ class DockerRunner:
             async with asyncio.timeout(deadline):
                 out, err = await process.communicate(stdin)
         except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            with contextlib.suppress(Exception):
-                await process.wait()
+            await _kill(process)
             raise SandboxUnavailableError(
                 f"the docker command {arguments[0]!r} did not answer in {deadline} seconds"
             ) from None
+        except BaseException:
+            # The call was cancelled. The CLI must not survive it: it would
+            # go on and create a container that nobody waits for.
+            await _kill(process)
+            raise
         return process.returncode or 0, out, err
 
 
@@ -500,6 +542,18 @@ class DockerSession:
         return [ProbeResult.model_validate(result) for result in document]
 
 
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    """Kill a Docker CLI that must not go on.
+
+    The wait is not interrupted by a second cancellation: the process has to
+    be gone before the caller cleans up after it.
+    """
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    with contextlib.suppress(BaseException):
+        await process.wait()
+
+
 def container_name() -> str:
     """The name of the container of one sandbox."""
     return f"raksa-sandbox-{uuid.uuid4().hex[:12]}"
@@ -526,27 +580,33 @@ def _write_workdir(
     The bundle is written as text, so a hostile file never reaches the disk
     of the host as something executable.
     """
+    for name in bundle.files:
+        _file_in(base, name)
     root = base / f"raksa-sandbox-{uuid.uuid4().hex}"
     root.mkdir(parents=True, exist_ok=False)
-    os.chmod(root, 0o700)
-    app = root / "app"
-    app.mkdir()
-    for name, content in bundle.files.items():
-        path = _file_in(app, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        os.chmod(path, 0o644)
-    canary = root / "raksa_canary.txt"
-    canary.write_text(canary_file(canaries).content, encoding="utf-8")
-    os.chmod(canary, canary_file(canaries).mode)
-    env = root / "canary.env"
-    env.write_text(_env_file(canaries), encoding="utf-8")
-    os.chmod(env, 0o600)
-    seed: Path | None = None
-    if SEED_FILENAME in bundle.files:
-        seed = root / SEED_FILENAME
-        seed.write_text(bundle.files[SEED_FILENAME], encoding="utf-8")
-        os.chmod(seed, 0o644)
+    try:
+        os.chmod(root, 0o700)
+        app = root / "app"
+        app.mkdir()
+        for name, content in bundle.files.items():
+            path = _file_in(app, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            os.chmod(path, 0o644)
+        canary = root / "raksa_canary.txt"
+        canary.write_text(canary_file(canaries).content, encoding="utf-8")
+        os.chmod(canary, canary_file(canaries).mode)
+        env = root / "canary.env"
+        env.write_text(_env_file(canaries), encoding="utf-8")
+        os.chmod(env, 0o600)
+        seed: Path | None = None
+        if SEED_FILENAME in bundle.files:
+            seed = root / SEED_FILENAME
+            seed.write_text(bundle.files[SEED_FILENAME], encoding="utf-8")
+            os.chmod(seed, 0o644)
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     return SandboxWorkdir(root=root, app=app, canary=canary, env=env, seed=seed)
 
 
