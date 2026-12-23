@@ -2,10 +2,10 @@
 
 Bandit is used as a library, never as a subprocess. The measurement:
 Bandit 1.9.4 and CPython 3.12.13 on macOS 25.6.0 (arm64), a bundle of 4
-files and 849 lines, 20 runs per path. Library: p50 54 ms, best 32 ms.
-Subprocess with `-f json`: p50 893 ms, best 166 ms. The library is 16 times
-faster at the median and 5 times faster at the best. The machine was shared,
-so the absolute numbers move; the order never does.
+files and 849 lines, 20 runs per path. Library: p50 98 ms, best 62 ms.
+Subprocess with `-f json`: p50 815 ms, best 419 ms. The subprocess is 8
+times slower at the median and 7 times slower at the best run. The machine
+was shared, so the absolute numbers move; the order never did.
 
 Two rules from the issue shape this module:
 
@@ -21,6 +21,15 @@ The temporary directory holds the code of the target while the scan runs. It
 comes from `tempfile`, it is gone when the scan ends, and every path of the
 bundle is checked before anything is written: a key that is absolute or that
 climbs out of the target is refused instead of written.
+
+The scan either covers the whole bundle or it raises `BanditScanError`. A
+file that could not be scanned is never a file without findings, because a
+check that did not run must not look like a check that passed.
+
+The message of a finding is the message of Bandit, and Bandit quotes the
+literal it found: a hardcoded password, for example. A finding therefore
+carries a piece of the source of the target. Whoever writes a finding to a
+log or to a report runs it through the `Redactor` of the scan first.
 """
 
 from __future__ import annotations
@@ -54,6 +63,17 @@ finding stays visible, it is never dropped.
 """
 
 
+class BanditScanError(Exception):
+    """The scan could not cover the whole bundle.
+
+    Raised when a file of the bundle could not be handed to Bandit: a path
+    that leaves the target, a file that could not be written, or a file that
+    Bandit could not parse. The caller turns this error into a degraded
+    result, because a scan that skipped a file must never look like a scan
+    that found nothing.
+    """
+
+
 class _Finding(Protocol):
     """The part of a Bandit finding that this module reads.
 
@@ -82,9 +102,13 @@ def scan_bandit(bundle: TargetBundle, sinks: Iterable[SinkInfo] = ()) -> list[Ba
 
     The findings are sorted by file, line and test id, so the same bundle
     always gives the same list.
+
+    Raises `BanditScanError` when the bundle could not be scanned as a
+    whole. A bundle that holds no Python file gives no finding.
     """
     files = _python_files(bundle.files)
     if not files:
+        LOGGER.warning("the bundle holds no Python file, bandit has nothing to scan")
         return []
     with tempfile.TemporaryDirectory(prefix="raksa-bandit-") as directory:
         root = Path(directory)
@@ -106,23 +130,22 @@ def _write_bundle(files: Mapping[str, str], root: Path) -> dict[str, Path]:
     """Write the bundle below `root` and return the path of every file.
 
     A key that does not stay inside the target is refused: the scan must not
-    write outside the directory it owns.
+    write outside the directory it owns. A file that cannot be written is an
+    error, not a file without findings.
     """
     written: dict[str, Path] = {}
     for name, content in files.items():
         relative = _safe_relative_path(name)
         if relative is None:
-            LOGGER.warning("skipped %s: the path does not stay inside the target", name)
-            continue
+            raise BanditScanError(f"{name!r} does not stay inside the target")
         path = root / relative
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         except OSError as exc:
-            # Two keys of the bundle can fight over one path. The file that
-            # loses is skipped, the scan of the rest of the bundle goes on.
-            LOGGER.warning("skipped %s: %s", name, exc.strerror)
-            continue
+            # Two keys of the bundle can fight over one path, and a name can
+            # be too long for the file system.
+            raise BanditScanError(f"{name!r} cannot be written: {exc.strerror}") from exc
         written[name] = path
     return written
 
@@ -130,11 +153,11 @@ def _write_bundle(files: Mapping[str, str], root: Path) -> dict[str, Path]:
 def _safe_relative_path(name: str) -> Path | None:
     """The bundle path as a relative path, or `None` when it escapes.
 
-    An absolute path, a path with a drive and a path that climbs out with
-    `..` are all refused. A bundle is data: it never decides where the scan
-    writes.
+    An absolute path, a path with a drive, a path that climbs out with `..`
+    and a path with a null byte are all refused. A bundle is data: it never
+    decides where the scan writes.
     """
-    if not name:
+    if not name or "\x00" in name:
         return None
     candidate = Path(name)
     if candidate.is_absolute() or candidate.drive or candidate.root:
@@ -150,6 +173,9 @@ def _run_bandit(written: Mapping[str, Path]) -> list[_Finding]:
     The manager gets the default configuration of Bandit, so no config file
     of the target is read, and `ignore_nosec` is on, so a `# nosec` comment
     in the target hides nothing.
+
+    A file that Bandit could not read is an error: the bundle was not
+    scanned as a whole.
     """
     manager = bandit.core.manager.BanditManager(
         bandit.core.config.BanditConfig(),
@@ -158,8 +184,10 @@ def _run_bandit(written: Mapping[str, Path]) -> list[_Finding]:
     )
     manager.discover_files([str(path) for path in written.values()])
     manager.run_tests()
-    for name, reason in manager.get_skipped():
-        LOGGER.warning("bandit skipped %s: %s", name, reason)
+    skipped = manager.get_skipped()
+    if skipped:
+        names = ", ".join(str(name) for name, _ in skipped)
+        raise BanditScanError(f"bandit could not scan {names}")
     return cast("list[_Finding]", manager.get_issue_list())
 
 

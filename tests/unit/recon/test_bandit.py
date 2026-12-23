@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from raksa_core.recon.bandit import scan_bandit
+from raksa_core.recon.bandit import BanditScanError, scan_bandit
 from raksa_core.schemas import BanditFinding, SinkInfo, TargetBundle
 
 VULNERABLE = """\
@@ -99,17 +99,24 @@ def test_a_file_that_is_not_python_is_not_scanned() -> None:
 
 def test_a_bundle_key_that_leaves_the_target_is_refused() -> None:
     files = {"../escape.py": VULNERABLE}
-    assert scan_bandit(_bundle(files, entry="../escape.py")) == []
+    with pytest.raises(BanditScanError, match="inside the target"):
+        scan_bandit(_bundle(files, entry="../escape.py"))
+
+
+def test_a_bundle_key_with_a_null_byte_is_refused() -> None:
+    files = {"app/mai\x00n.py": VULNERABLE}
+    with pytest.raises(BanditScanError, match="inside the target"):
+        scan_bandit(_bundle(files, entry="app/mai\x00n.py"))
 
 
 def test_a_bundle_without_python_files_gives_no_findings() -> None:
     assert scan_bandit(_bundle({"notes.txt": "nothing to scan\n"}, entry="notes.txt")) == []
 
 
-def test_two_keys_that_fight_over_one_path_do_not_stop_the_scan() -> None:
+def test_two_keys_that_fight_over_one_path_fail_the_scan() -> None:
     files = {"app/main.py": VULNERABLE, "app/main.py/other.py": VULNERABLE}
-    findings = scan_bandit(_bundle(files))
-    assert _by_test(findings, "B602")
+    with pytest.raises(BanditScanError, match="cannot be written"):
+        scan_bandit(_bundle(files))
 
 
 def test_the_same_bundle_always_gives_the_same_findings() -> None:
@@ -120,10 +127,10 @@ def test_the_same_bundle_always_gives_the_same_findings() -> None:
     assert [finding.file for finding in first] == sorted(finding.file for finding in first)
 
 
-def test_a_file_with_a_syntax_error_does_not_stop_the_scan() -> None:
+def test_a_file_with_a_syntax_error_fails_the_scan() -> None:
     files = {"app/broken.py": "def run(:\n", "app/main.py": VULNERABLE}
-    findings = scan_bandit(_bundle(files))
-    assert _by_test(findings, "B602")
+    with pytest.raises(BanditScanError, match="could not scan"):
+        scan_bandit(_bundle(files))
 
 
 def test_the_temporary_directory_of_the_scan_is_removed(
