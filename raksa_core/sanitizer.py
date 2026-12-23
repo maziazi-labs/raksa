@@ -98,6 +98,10 @@ def _comment_spans(source: str) -> list[tuple[int, int]]:
 
     A comment is a single token of the tokenizer, so the text of a string,
     of an f-string or of a multi-line string is never part of a span.
+
+    Every failure of the tokenizer is a refusal: the source of a target is
+    hostile input, and a tokenizer that raises something else would take the
+    whole scan down instead of one file.
     """
     starts = _line_starts(source)
     spans: list[tuple[int, int]] = []
@@ -106,9 +110,11 @@ def _comment_spans(source: str) -> list[tuple[int, int]]:
             if token.type != tokenize.COMMENT:
                 continue
             spans.append((_offset(starts, token.start), _offset(starts, token.end)))
-    except (tokenize.TokenError, SyntaxError) as error:
+    except SanitizerError:
+        raise
+    except Exception as error:
         raise UntokenizableSourceError(
-            f"the source could not be tokenized, so its comments cannot be redacted: {error}"
+            f"the source could not be tokenized, so its comments cannot be redacted: {error!r}"
         ) from error
     return spans
 

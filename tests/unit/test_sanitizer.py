@@ -47,6 +47,8 @@ FIXTURES: list[tuple[str, str]] = [
     ("type-comment", "x = 1  # type: int\n"),
     ("comment-in-an-fstring", 'v = f"{x  # comment\n}"\n'),
     ("indented-comment", "def f():\n    # a comment\n    return 1\n"),
+    ("emoji", "x = '🎉'  # c\n"),
+    ("lone-carriage-return", "x = 1  # c\ry = 2\r"),
     ("empty", ""),
 ]
 FIXTURE_IDS = [name for name, _ in FIXTURES]
@@ -164,6 +166,21 @@ def test_the_refusal_is_a_sanitizer_error() -> None:
 def test_the_refusal_says_why_the_source_was_refused() -> None:
     with pytest.raises(SanitizerError, match="could not be tokenized"):
         redact_comments('x = "unterminated\n')
+
+
+def test_a_source_that_the_tokenizer_cannot_read_is_refused() -> None:
+    with pytest.raises(SanitizerError):
+        redact_comments("x = '\ud800'\n")
+
+
+def test_a_source_with_a_null_byte_is_refused() -> None:
+    with pytest.raises(UntokenizableSourceError):
+        redact_comments("x = 1\x00\n")
+
+
+def test_a_source_that_makes_the_tokenizer_fail_is_refused() -> None:
+    with pytest.raises(UntokenizableSourceError):
+        redact_comments("    \x85\n\x0c\x00")
 
 
 def test_the_redaction_can_be_applied_twice() -> None:
