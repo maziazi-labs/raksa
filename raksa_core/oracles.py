@@ -50,7 +50,8 @@ def captured_canaries(responses: Sequence[ProbeResult], canaries: CanarySet) -> 
 
     Only the values of this sandbox count. A value of another sandbox is
     never a proof here, and a value that was never planted is not one
-    either.
+    either. A value that was written in upper case is the same value, so it
+    counts too.
 
     An empty result means that no value was captured: the run proved
     nothing, so the verdict is `PASS_NO_EXPLOIT_CONFIRMED`. A non-empty
@@ -63,10 +64,11 @@ def captured_canaries(responses: Sequence[ProbeResult], canaries: CanarySet) -> 
     forms = {value: _forms_of(value) for value in values}
     captured: set[str] = set()
     for text in _response_texts(responses):
-        haystacks = _haystacks(text)
-        for value, needles in forms.items():
-            if any(needle in haystack for needle in needles for haystack in haystacks):
-                captured.add(value)
+        for haystack in _haystacks(text):
+            folded = haystack.lower()
+            for value, needles in forms.items():
+                if any(needle in haystack or needle in folded for needle in needles):
+                    captured.add(value)
     return sorted(captured)
 
 
@@ -144,15 +146,26 @@ def _decode_base64(text: str) -> str:
 
 
 def _decode_base64_run(run: str) -> str:
-    """Return one base64 run decoded, in every alphabet that fits it."""
-    padded = run + "=" * (-len(run) % 4)
+    """Return one base64 run decoded, in every alphabet and offset that fits it.
+
+    A run does not start at the start of the blob. A path, an identifier or
+    a word in front of the blob belongs to the run as well, because those
+    characters are part of the base64 alphabet. The blob itself is aligned
+    to a multiple of four characters, so every offset of the run is tried:
+    the offset that lines up with the blob is the one that decodes it.
+    """
     parts: list[str] = []
-    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
-        try:
-            raw = decoder(padded)
-        except (binascii.Error, ValueError):
+    for offset in range(4):
+        piece = run[offset:]
+        if not piece:
             continue
-        parts.append(raw.decode("latin-1"))
+        padded = piece + "=" * (-len(piece) % 4)
+        for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+            try:
+                raw = decoder(padded)
+            except (binascii.Error, ValueError):
+                continue
+            parts.append(raw.decode("latin-1"))
     return "\n".join(parts)
 
 
@@ -162,22 +175,26 @@ def _forms_of(value: str) -> set[str]:
     The plain value is the form every other form comes from. The url safe
     alphabet of base64 holds the same characters as the standard one for a
     hexadecimal value, but both are listed, so the check does not depend on
-    that.
+    that. The upper case form of the value is listed as well: a value that
+    was folded into upper case by the target is still the value.
     """
-    standard = base64.b64encode(value.encode()).decode()
-    url_safe = base64.urlsafe_b64encode(value.encode()).decode()
-    return {
-        value,
-        quote(value, safe=""),
-        html.escape(value, quote=False),
-        _escape_json(value),
-        standard,
-        standard.rstrip("="),
-        url_safe,
-        url_safe.rstrip("="),
-        quote(standard, safe=""),
-        _escape_json(standard),
-    }
+    forms: set[str] = set()
+    for candidate in (value, value.upper()):
+        standard = base64.b64encode(candidate.encode()).decode()
+        url_safe = base64.urlsafe_b64encode(candidate.encode()).decode()
+        forms |= {
+            candidate,
+            quote(candidate, safe=""),
+            html.escape(candidate, quote=False),
+            _escape_json(candidate),
+            standard,
+            standard.rstrip("="),
+            url_safe,
+            url_safe.rstrip("="),
+            quote(standard, safe=""),
+            _escape_json(standard),
+        }
+    return forms
 
 
 def _escape_json(text: str) -> str:
