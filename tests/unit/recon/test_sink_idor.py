@@ -1,6 +1,7 @@
 """Tests for the IDOR sink finder."""
 
 import ast
+import time
 
 import pytest
 
@@ -346,12 +347,12 @@ def get_item(item_id: int):
 
 def test_a_mapping_lookup_compared_after_it_is_not_flagged() -> None:
     source = """\
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
 app = FastAPI()
 
 @app.get("/items/{item_id}")
-def get_item(item_id: int, tenant_id: str):
+def get_item(item_id: int, tenant_id: str = Depends(get_tenant)):
     item = ITEMS.get(item_id)
     if item["tenant_id"] != tenant_id:
         raise HTTPException(status_code=404)
@@ -770,3 +771,41 @@ def get_item(item_id: int, db=Depends(get_db)):
     return db.get(Item, item_id)
 """
     assert _calls(source) == ["possible IDOR: db.get(Item, item_id)"]
+
+
+def test_an_owner_compared_with_a_path_identifier_is_not_a_check() -> None:
+    source = """\
+from fastapi import Depends, FastAPI
+
+app = FastAPI()
+
+@app.get("/t/{tenant_id}/items/{item_id}")
+def get_item(tenant_id: str, item_id: int, db=Depends(get_db)):
+    return db.query(Item).filter(Item.id == item_id, Item.tenant_id == tenant_id).first()
+"""
+    assert _calls(source) == [
+        "possible IDOR: db.query(Item).filter("
+        "Item.id == item_id, Item.tenant_id == tenant_id).first()"
+    ]
+
+
+def test_a_long_chain_of_bindings_finishes_in_reasonable_time() -> None:
+    lines = [
+        "from fastapi import Depends, FastAPI",
+        "",
+        "app = FastAPI()",
+        "",
+        '@app.get("/items/{item_id}")',
+        "def get_item(item_id: int, db=Depends(get_db)):",
+        "    x0 = item_id",
+    ]
+    lines.extend(f"    x{index} = x{index - 1} + x{index - 1}" for index in range(1, 31))
+    lines.append("    return db.get(Item, x30)")
+    source = "\n".join(lines) + "\n"
+
+    started = time.monotonic()
+    sinks = _sinks(source)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0
+    assert [sink.call for sink in sinks] == ["possible IDOR: db.get(Item, x30)"]

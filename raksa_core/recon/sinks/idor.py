@@ -16,7 +16,8 @@ the bare names ``tenant``, ``org``, ``owner``, ``user``, ``account``,
 ``workspace``, ``company``, ``customer`` and ``team``. A handler counts as
 checked when an owner field is filtered inside the lookup query (an ORM
 comparison, a ``filter_by`` keyword, an owner column compared in the SQL
-string) or compared after the lookup (a comparison in the handler body).
+string) or compared after the lookup against a value that does not come from
+the request itself (a comparison in the handler body).
 
 The known limits: only the handler body is read, so an ownership check hidden
 in a helper function is not seen and the lookup is reported. Only the lookup
@@ -26,9 +27,9 @@ shapes listed below are recognised: session and query lookups with
 lookups. A lookup in a helper function that never sees a route parameter is
 not a candidate, a lookup whose result is not returned is not a candidate, and
 an identifier is a parameter named ``id``, ``pk`` or ending in ``_id``,
-``_pk`` or ``_uuid``. An owner field compared with a literal is not a check,
-and an owner field the handler names differently (such as ``author_id``) is
-not recognised.
+``_pk`` or ``_uuid``. An owner field compared with a literal or with a value
+from the request is not a check, and an owner field the handler names
+differently (such as ``author_id``) is not recognised.
 """
 
 from __future__ import annotations
@@ -262,7 +263,7 @@ _FILTER_CALLS: Final = frozenset(
 )
 
 #: How many variables may point at another variable before a lookup stops.
-_MAX_DEPTH: Final = 16
+_MAX_DEPTH: Final = 64
 
 #: A path template parameter, with an optional FastAPI converter.
 _PATH_PARAM: Final = re.compile(r"{([^{}:]+)(?::[^{}]*)?}")
@@ -635,32 +636,38 @@ def _is_get_lookup(node: ast.Call, function: ast.Attribute, bindings: _Bindings)
 
 
 def _is_db_expression(
-    expr: ast.expr, bindings: _Bindings, seen: frozenset[str] = frozenset()
+    expr: ast.expr, bindings: _Bindings, visited: set[str] | None = None, depth: int = 0
 ) -> bool:
     """Say whether an expression builds or runs a database query."""
+    if visited is None:
+        visited = set()
     if isinstance(expr, ast.Name):
         if expr.id in _SESSION_RECEIVERS or expr.id in _DB_FUNCTIONS:
             return True
-        if expr.id in seen:
+        if expr.id in visited or depth >= _MAX_DEPTH:
             return False
+        visited.add(expr.id)
         return any(
-            _is_db_expression(bound, bindings, seen | {expr.id})
+            _is_db_expression(bound, bindings, visited, depth + 1)
             for bound in bindings.get(expr.id, ())
         )
     if isinstance(expr, ast.Attribute):
         if expr.attr in _DB_VERBS:
             return True
-        return _is_db_expression(expr.value, bindings, seen)
+        return _is_db_expression(expr.value, bindings, visited, depth)
     if isinstance(expr, ast.Call):
         return (
-            _is_db_expression(expr.func, bindings, seen)
-            or any(_is_db_expression(argument, bindings, seen) for argument in expr.args)
-            or any(_is_db_expression(keyword.value, bindings, seen) for keyword in expr.keywords)
+            _is_db_expression(expr.func, bindings, visited, depth)
+            or any(_is_db_expression(argument, bindings, visited, depth) for argument in expr.args)
+            or any(
+                _is_db_expression(keyword.value, bindings, visited, depth)
+                for keyword in expr.keywords
+            )
         )
     if isinstance(expr, ast.Subscript):
-        return _is_db_expression(expr.value, bindings, seen)
+        return _is_db_expression(expr.value, bindings, visited, depth)
     for child in ast.iter_child_nodes(expr):
-        if isinstance(child, ast.expr) and _is_db_expression(child, bindings, seen):
+        if isinstance(child, ast.expr) and _is_db_expression(child, bindings, visited, depth):
             return True
     return False
 
@@ -710,26 +717,30 @@ def _references_identifier(
     expr: ast.expr,
     identifiers: set[str],
     bindings: _Bindings,
-    seen: frozenset[str] = frozenset(),
+    visited: set[str] | None = None,
+    depth: int = 0,
 ) -> bool:
     """Say whether an expression reads an object identifier parameter."""
+    if visited is None:
+        visited = set()
     if isinstance(expr, ast.Name):
         if expr.id in identifiers:
             return True
-        if expr.id in seen:
+        if expr.id in visited or depth >= _MAX_DEPTH:
             return False
+        visited.add(expr.id)
         return any(
-            _references_identifier(bound, identifiers, bindings, seen | {expr.id})
+            _references_identifier(bound, identifiers, bindings, visited, depth + 1)
             for bound in bindings.get(expr.id, ())
         )
     if isinstance(expr, ast.Constant):
         return isinstance(expr.value, str) and expr.value in identifiers
     for child in ast.iter_child_nodes(expr):
         if isinstance(child, ast.keyword):
-            if _references_identifier(child.value, identifiers, bindings, seen):
+            if _references_identifier(child.value, identifiers, bindings, visited, depth):
                 return True
         elif isinstance(child, ast.expr) and _references_identifier(
-            child, identifiers, bindings, seen
+            child, identifiers, bindings, visited, depth
         ):
             return True
     return False
@@ -748,7 +759,7 @@ def _returned_roots(
     returned: set[int] = set()
     for node in nodes:
         if isinstance(node, ast.Return) and node.value is not None:
-            returned |= _roots_in_value(node.value, roots_by_id, bindings, frozenset())
+            returned |= _roots_in_value(node.value, roots_by_id, bindings)
     return returned
 
 
@@ -756,16 +767,20 @@ def _roots_in_value(
     expr: ast.expr,
     roots_by_id: dict[int, ast.Call | ast.Subscript],
     bindings: _Bindings,
-    seen: frozenset[str],
+    visited: set[str] | None = None,
+    depth: int = 0,
 ) -> set[int]:
     """Return the lookup roots that contribute to a returned value."""
+    if visited is None:
+        visited = set()
     found: set[int] = set()
     for node in _value_nodes(expr):
         if id(node) in roots_by_id:
             found.add(id(node))
-        elif isinstance(node, ast.Name) and node.id not in seen:
+        elif isinstance(node, ast.Name) and node.id not in visited and depth < _MAX_DEPTH:
+            visited.add(node.id)
             for bound in bindings.get(node.id, ()):
-                found |= _roots_in_value(bound, roots_by_id, bindings, seen | {node.id})
+                found |= _roots_in_value(bound, roots_by_id, bindings, visited, depth + 1)
     return found
 
 
@@ -811,39 +826,46 @@ def _has_ownership_check(
     record, so a comparison between the caller and a request value alone is
     not mistaken for a check of the record.
     """
+    roots_by_id = {id(root): root for root in roots}
     for root in roots:
         if _strings_filter_owner(root, bindings):
             return True
-        for node in _query_nodes(root, bindings, frozenset()):
-            if isinstance(node, ast.Compare) and _compare_checks_owner(node, identifiers):
+        for node in _query_nodes(root, bindings):
+            if isinstance(node, ast.Compare) and _compare_checks_owner(
+                node, identifiers, bindings, roots_by_id
+            ):
                 return True
             if isinstance(node, ast.Call) and _call_checks_owner(node, identifiers):
                 return True
-    roots_by_id = {id(root): root for root in roots}
     for node in nodes:
         if (
             isinstance(node, ast.Compare)
-            and _compare_checks_owner(node, identifiers)
+            and _compare_checks_owner(node, identifiers, bindings, roots_by_id)
             and _compare_reads_record(node, roots_by_id, bindings)
         ):
             return True
     return False
 
 
-def _query_nodes(node: ast.AST, bindings: _Bindings, seen: frozenset[str]) -> Iterator[ast.AST]:
+def _query_nodes(
+    node: ast.AST, bindings: _Bindings, visited: set[str] | None = None, depth: int = 0
+) -> Iterator[ast.AST]:
     """Yield the nodes of a lookup query, following the names it reads."""
+    if visited is None:
+        visited = set()
     yield node
     if isinstance(node, ast.Name):
-        if node.id in seen:
+        if node.id in visited or depth >= _MAX_DEPTH:
             return
+        visited.add(node.id)
         for bound in bindings.get(node.id, ()):
-            yield from _query_nodes(bound, bindings, seen | {node.id})
+            yield from _query_nodes(bound, bindings, visited, depth + 1)
         return
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.keyword):
-            yield from _query_nodes(child.value, bindings, seen)
+            yield from _query_nodes(child.value, bindings, visited, depth)
         elif isinstance(child, ast.expr):
-            yield from _query_nodes(child, bindings, seen)
+            yield from _query_nodes(child, bindings, visited, depth)
 
 
 def _compare_reads_record(
@@ -853,19 +875,73 @@ def _compare_reads_record(
 ) -> bool:
     """Say whether a comparison reads a value looked up by the handler."""
     operands = [node.left, *node.comparators]
-    return any(_roots_in_value(operand, roots_by_id, bindings, frozenset()) for operand in operands)
+    return any(_roots_in_value(operand, roots_by_id, bindings) for operand in operands)
 
 
-def _compare_checks_owner(node: ast.Compare, identifiers: set[str]) -> bool:
-    """Say whether a comparison pairs an owner field with the caller."""
+def _compare_checks_owner(
+    node: ast.Compare,
+    identifiers: set[str],
+    bindings: _Bindings,
+    roots_by_id: dict[int, ast.Call | ast.Subscript],
+) -> bool:
+    """Say whether a comparison pairs an owner field with the caller.
+
+    A value that comes from the request itself, such as a path or query
+    identifier, is not the caller.
+    """
     operands = [node.left, *node.comparators]
     return any(
         (
-            (_mentions_owner(left, identifiers) and not _is_literal(right))
-            or (_mentions_owner(right, identifiers) and not _is_literal(left))
+            (
+                _mentions_owner(left, identifiers)
+                and not _is_literal(right)
+                and not _is_request_identifier(right, identifiers, bindings, roots_by_id)
+            )
+            or (
+                _mentions_owner(right, identifiers)
+                and not _is_literal(left)
+                and not _is_request_identifier(left, identifiers, bindings, roots_by_id)
+            )
         )
         for left, right in itertools.pairwise(operands)
     )
+
+
+def _is_request_identifier(
+    expr: ast.expr,
+    identifiers: set[str],
+    bindings: _Bindings,
+    roots_by_id: dict[int, ast.Call | ast.Subscript],
+    visited: set[str] | None = None,
+    depth: int = 0,
+) -> bool:
+    """Say whether an expression reads an identifier supplied by the request."""
+    if visited is None:
+        visited = set()
+    if isinstance(expr, ast.Name):
+        if expr.id in identifiers:
+            return True
+        if expr.id in visited or depth >= _MAX_DEPTH:
+            return False
+        visited.add(expr.id)
+        return any(
+            _is_request_identifier(bound, identifiers, bindings, roots_by_id, visited, depth + 1)
+            for bound in bindings.get(expr.id, ())
+            if not _roots_in_value(bound, roots_by_id, bindings)
+        )
+    if isinstance(expr, ast.Constant):
+        return isinstance(expr.value, str) and expr.value in identifiers
+    for child in ast.iter_child_nodes(expr):
+        if isinstance(child, ast.keyword):
+            if _is_request_identifier(
+                child.value, identifiers, bindings, roots_by_id, visited, depth
+            ):
+                return True
+        elif isinstance(child, ast.expr) and _is_request_identifier(
+            child, identifiers, bindings, roots_by_id, visited, depth
+        ):
+            return True
+    return False
 
 
 def _mentions_owner(expr: ast.expr, identifiers: set[str]) -> bool:
@@ -917,23 +993,28 @@ def _is_literal(expr: ast.expr) -> bool:
 
 def _strings_filter_owner(root: ast.Call | ast.Subscript, bindings: _Bindings) -> bool:
     """Say whether a lookup query filters an owner column in its SQL text."""
-    return any(_SQL_OWNER_FILTER.search(text) for text in _strings_in(root, bindings, frozenset()))
+    return any(_SQL_OWNER_FILTER.search(text) for text in _strings_in(root, bindings))
 
 
-def _strings_in(expr: ast.expr, bindings: _Bindings, seen: frozenset[str]) -> Iterator[str]:
+def _strings_in(
+    expr: ast.expr, bindings: _Bindings, visited: set[str] | None = None, depth: int = 0
+) -> Iterator[str]:
     """Yield the string constants an expression carries, following names."""
+    if visited is None:
+        visited = set()
     if isinstance(expr, ast.Constant):
         if isinstance(expr.value, str):
             yield expr.value
         return
     if isinstance(expr, ast.Name):
-        if expr.id in seen:
+        if expr.id in visited or depth >= _MAX_DEPTH:
             return
+        visited.add(expr.id)
         for bound in bindings.get(expr.id, ()):
-            yield from _strings_in(bound, bindings, seen | {expr.id})
+            yield from _strings_in(bound, bindings, visited, depth + 1)
         return
     for child in ast.iter_child_nodes(expr):
         if isinstance(child, ast.keyword):
-            yield from _strings_in(child.value, bindings, seen)
+            yield from _strings_in(child.value, bindings, visited, depth)
         elif isinstance(child, ast.expr):
-            yield from _strings_in(child, bindings, seen)
+            yield from _strings_in(child, bindings, visited, depth)
