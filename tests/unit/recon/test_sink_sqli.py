@@ -1,0 +1,196 @@
+"""Tests for the SQL injection sink finder."""
+
+import ast
+
+from raksa_core.recon.sinks.sqli import find_sqli_sinks
+from raksa_core.schemas import SinkInfo
+
+
+def _sinks(source: str, file: str = "app.py") -> list[SinkInfo]:
+    """Run the finder over one source file."""
+    return find_sqli_sinks(file, ast.parse(source))
+
+
+def _calls(sinks: list[SinkInfo]) -> list[str]:
+    """Return the reported calls, in the order they were found."""
+    return [sink.call for sink in sinks]
+
+
+# --- the sinks ----------------------------------------------------------------
+
+
+def test_an_f_string_query_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")\n'
+    )
+    assert len(sinks) == 1
+    assert sinks[0].vuln_class == "sqli"
+    assert sinks[0].call == "cursor.execute(f'SELECT * FROM users WHERE id = {user_id}')"
+    assert sinks[0].file == "app.py"
+    assert sinks[0].line == 2
+    assert sinks[0].handler == "handler"
+
+
+def test_a_percent_formatted_query_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.execute("SELECT * FROM users WHERE id = %s" % user_id)\n'
+    )
+    assert _calls(sinks) == ["cursor.execute('SELECT * FROM users WHERE id = %s' % user_id)"]
+
+
+def test_a_formatted_query_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.execute("SELECT * FROM users WHERE id = {}".format(user_id))\n'
+    )
+    assert _calls(sinks) == ["cursor.execute('SELECT * FROM users WHERE id = {}'.format(user_id))"]
+
+
+def test_a_concatenated_query_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.execute("SELECT * FROM users WHERE id = " + user_id)\n'
+    )
+    assert _calls(sinks) == ["cursor.execute('SELECT * FROM users WHERE id = ' + user_id)"]
+
+
+def test_a_query_built_two_lines_earlier_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 3
+
+
+def test_a_sqlalchemy_text_call_is_a_sink() -> None:
+    sinks = _sinks(
+        "from sqlalchemy import text\n\n"
+        "def handler(session, user_id):\n"
+        '    session.execute(text(f"SELECT * FROM users WHERE id = {user_id}"))\n'
+    )
+    assert _calls(sinks) == ["text(f'SELECT * FROM users WHERE id = {user_id}')"]
+    assert sinks[0].line == 4
+
+
+def test_every_database_method_is_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.executemany(f"INSERT INTO users VALUES ({user_id})")\n'
+        '    cursor.executescript(f"DELETE FROM users WHERE id = {user_id}")\n'
+    )
+    assert _calls(sinks) == [
+        "cursor.executemany(f'INSERT INTO users VALUES ({user_id})')",
+        "cursor.executescript(f'DELETE FROM users WHERE id = {user_id}')",
+    ]
+    assert [sink.line for sink in sinks] == [2, 3]
+
+
+def test_a_query_of_an_outer_function_is_followed() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+        "\n"
+        "    def inner():\n"
+        "        cursor.execute(query)\n"
+        "\n"
+        "    inner()\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 5
+
+
+def test_a_walrus_assignment_is_followed() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    if (query := f"SELECT * FROM users WHERE id = {user_id}"):\n'
+        "        cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 3
+
+
+def test_a_query_unpacked_from_a_tuple_is_followed() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query, other = f"SELECT * FROM users WHERE id = {user_id}", 1\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 3
+
+
+def test_a_query_grown_by_an_addition_is_followed() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users"\n'
+        '    query += f" WHERE id = {user_id}"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 4
+
+
+# --- the forms that are not sinks ---------------------------------------------
+
+
+def test_a_constant_query_with_bound_parameters_is_not_a_sink() -> None:
+    """A bound parameter reaches the database as data, not as syntax."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))\n'
+    )
+    assert sinks == []
+
+
+def test_a_constant_query_variable_is_not_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users WHERE id = ?"\n'
+        "    cursor.execute(query, (user_id,))\n"
+    )
+    assert sinks == []
+
+
+def test_a_constant_text_call_is_not_a_sink() -> None:
+    sinks = _sinks(
+        "from sqlalchemy import text\n\n"
+        "def handler(session, user_id):\n"
+        '    session.execute(text("SELECT * FROM users WHERE id = :id"), {"id": user_id})\n'
+    )
+    assert sinks == []
+
+
+def test_a_constant_query_is_not_a_sink() -> None:
+    sinks = _sinks("def handler(cursor):\n    cursor.execute('SELECT * FROM users')\n")
+    assert sinks == []
+
+
+def test_an_f_string_outside_a_database_call_is_not_a_sink() -> None:
+    sinks = _sinks('def handler(logger, user_id):\n    logger.info(f"user {user_id} looked up")\n')
+    assert sinks == []
+
+
+def test_a_variable_of_another_function_is_not_followed() -> None:
+    sinks = _sinks(
+        "def other(user_id):\n"
+        '    query = f"SELECT * FROM users WHERE id = {user_id}"\n'
+        "    return query\n"
+        "\n"
+        "def handler(cursor):\n"
+        "    cursor.execute(query)\n"
+    )
+    assert sinks == []
+
+
+def test_a_query_grown_by_a_constant_addition_is_not_a_sink() -> None:
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users"\n'
+        '    query += " WHERE id = ?"\n'
+        "    cursor.execute(query, (user_id,))\n"
+    )
+    assert sinks == []
