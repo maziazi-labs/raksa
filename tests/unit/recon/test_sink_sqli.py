@@ -159,6 +159,31 @@ def test_a_query_grown_by_a_long_chain_of_additions_is_followed() -> None:
     assert sinks[0].line == 23
 
 
+def test_a_query_grown_by_a_substitution_is_followed() -> None:
+    """A `%=` substitution puts a value into the query."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users WHERE id = %s"\n'
+        "    query %= user_id\n"
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 4
+
+
+def test_a_query_grown_by_a_substitution_and_an_addition_is_followed() -> None:
+    """A substitution keeps the query a query, whatever is added to it."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users WHERE id = %s"\n'
+        "    query %= user_id\n"
+        '    query += " ORDER BY id"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert _calls(sinks) == ["cursor.execute(query)"]
+    assert sinks[0].line == 5
+
+
 # --- the forms that are not sinks ---------------------------------------------
 
 
@@ -246,6 +271,18 @@ def test_a_long_chain_that_reads_itself_is_not_a_sink() -> None:
     source += "".join(f'    query = query + " AND c{index} = 1"\n' for index in range(8))
     source += "    cursor.execute(query)\n"
     assert _sinks(source) == []
+
+
+def test_a_query_overwritten_after_a_substitution_is_not_a_sink() -> None:
+    """A query that is written again after a substitution is the new query."""
+    sinks = _sinks(
+        "def handler(cursor, user_id):\n"
+        '    query = "SELECT * FROM users WHERE id = %s"\n'
+        "    query %= user_id\n"
+        '    query = "SELECT * FROM users WHERE id = ?"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert sinks == []
 
 
 def test_a_query_that_reads_itself_with_a_value_is_a_sink() -> None:

@@ -222,9 +222,10 @@ class _Resolver:
         for line, value, kind in bindings:
             own = self._read(name, result, value, line, seen, depth)
             if kind == _SUBSTITUTED:
-                # `query %= user_id` always substitutes a value into the query.
-                return _Kind.BUILT
-            if kind == _ADDED:
+                # `query %= user_id` always substitutes a value into the query,
+                # but a binding after it can still overwrite the query.
+                result = _Kind.BUILT
+            elif kind == _ADDED:
                 # `query += ...` builds on the value the name held before it.
                 if first:
                     # Nothing was held before it, so the query is unknown.
