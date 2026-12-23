@@ -718,6 +718,13 @@ def test_the_marker_seeds_idor_when_the_target_reads_no_canary() -> None:
     assert decision.classes[0].canary == "in_memory_marker"
 
 
+def test_a_target_that_reads_the_canary_file_is_seedable_for_idor() -> None:
+    source = 'CANARY_PATH = "/etc/raksa_canary.txt"\n'
+    decision = plan_seeding(_bundle({"app.py": source}), _static("idor"), _canaries())
+    assert not decision.degraded
+    assert decision.classes[0].canary == "file_canary"
+
+
 def test_a_target_that_reads_no_canary_and_has_no_marker_is_unseedable() -> None:
     decision = plan_seeding(_bundle({"app.py": SINGLE_TENANT_APP}), _static("sqli"), _canaries())
     assert decision.degraded
@@ -893,6 +900,8 @@ def test_an_external_dependency_degrades_even_without_a_flagged_sink() -> None:
     assert decision.degraded
     assert decision.degraded_reason == "UNSEEDABLE_DYNAMIC_CHECK"
     assert decision.unresolved_sinks == ()
+    assert decision.reason is not None
+    assert "hard dependency" in decision.reason
     response = decision.degraded_response("scan-1")
     assert response is not None
     assert response.verdict == "ERROR_DEGRADED"

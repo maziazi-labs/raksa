@@ -12,7 +12,8 @@ The rules come from issue #50:
   no network egress. A dependency is detected from a connection string, from
   a client constructor or from a required environment variable. Any of the
   three makes every dynamic check unseedable, whatever the class, because a
-  target that cannot start cannot be seeded or attacked at all.
+  target that cannot start cannot be seeded or attacked at all. It degrades
+  the run even when the static scan flagged no class.
 * **In-memory markers.** IDOR and SQL injection on custom code are seeded by
   planting the ``in_memory_marker`` canary in a record of an in-memory store
   (a module-level dict or list) that belongs to another tenant: a record whose
@@ -141,9 +142,13 @@ CLASS_SECRETS: Final[dict[VulnClass, tuple[CanaryType, ...]]] = {
 
 A target that spells a canary's public name in its source reads that canary
 itself and puts the value in its own data, so any canary the target reads is
-usable for any class. Besides that, the ``file_canary`` is always planted for
-command injection and path traversal, because the exploit itself reads
-``/etc/raksa_canary.txt``, and the ``in_memory_marker`` is planted in a
+usable for any class.
+
+The ``file_canary`` is asymmetric on purpose: for ``cmdi`` and ``path_traversal``
+it is usable even when the target never spells ``/etc/raksa_canary.txt``,
+because the exploit itself reads the file; for ``idor`` and ``sqli`` it is only
+usable when the target does read the file (the ``secret in canary_reads``
+branch of ``_choose_canary``). The ``in_memory_marker`` is planted in a
 multi-tenant in-memory record for IDOR and SQL injection on custom code.
 """
 
@@ -982,9 +987,13 @@ def plan_seeding(
     path traversal.
 
     When no flagged class can run, the decision is degraded with
-    ``UNSEEDABLE_DYNAMIC_CHECK`` and the static findings are kept. When some
-    classes can run, they are the testable ones and the sinks of the rest are
-    listed in ``unresolved_sinks``. A class that was not tested is never a pass.
+    ``UNSEEDABLE_DYNAMIC_CHECK`` and the static findings are kept. A hard
+    external dependency degrades the decision even when the static scan flagged
+    no class at all: the target cannot boot in a sandbox with no network
+    egress, so no dynamic check can run, and a target that cannot be seeded
+    never reports a pass. When some classes can run, they are the testable
+    ones and the sinks of the rest are listed in ``unresolved_sinks``. A class
+    that was not tested is never a pass.
     """
     files = bundle.files
     dependencies = tuple(detect_external_dependencies(files))
@@ -1023,6 +1032,8 @@ def plan_seeding(
     unresolved = tuple(
         sink for sink in static_result.dangerous_sinks if sink.vuln_class in unseedable_set
     )
+    # A hard external dependency degrades the run even with no flagged class:
+    # the target cannot boot in the sandbox, so no dynamic check can run.
     degraded = bool(dependencies) or (bool(classes) and not testable)
 
     reason_text: str | None = None
