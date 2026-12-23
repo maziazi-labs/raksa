@@ -1,0 +1,223 @@
+"""Tests for `raksa check`."""
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from raksa_cli import main
+from raksa_cli.main import app
+from raksa_core.logging import get_logger
+from raksa_core.schemas import DependencyCheckResult, PackageStatus, StaticScanResult
+
+runner = CliRunner()
+
+CLEAN = "from fastapi import FastAPI\n\napp = FastAPI()\n"
+SQLI = (
+    "from fastapi import FastAPI\n\n"
+    "app = FastAPI()\n\n"
+    "@app.get('/items/{item_id}')\n"
+    "def get_item(item_id, cursor):\n"
+    '    cursor.execute(f"SELECT * FROM items WHERE id = {item_id}")\n'
+)
+
+
+def _no_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake(manifest: Path) -> DependencyCheckResult:
+        return DependencyCheckResult()
+
+    monkeypatch.setattr(main, "_check_dependencies", fake)
+
+
+def _dependencies(monkeypatch: pytest.MonkeyPatch, *packages: PackageStatus) -> list[Path]:
+    seen: list[Path] = []
+
+    async def fake(manifest: Path) -> DependencyCheckResult:
+        seen.append(manifest)
+        return DependencyCheckResult(packages=list(packages))
+
+    monkeypatch.setattr(main, "_check_dependencies", fake)
+    return seen
+
+
+def test_a_clean_file_exits_zero_and_says_this_is_feedback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "app.py"
+    target.write_text(CLEAN)
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 0
+    assert "feedback only, not the merge gate" in result.stdout
+    assert "No dangerous calls found." in result.stdout
+
+
+def test_a_sqli_line_is_printed_and_exits_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "app.py"
+    target.write_text(SQLI)
+    line = next(
+        number for number, text in enumerate(SQLI.splitlines(), 1) if "cursor.execute" in text
+    )
+
+    result = runner.invoke(app, ["check", "--fast", str(target)])
+
+    assert result.exit_code == 1
+    assert f"app.py:{line}" in result.stdout
+    assert "possible" in result.stdout.lower()
+    assert "feedback only, not the merge gate" in result.stdout
+
+
+def test_json_prints_both_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dependencies(monkeypatch, PackageStatus(name="fastapi", status="VERIFIED"))
+    target = tmp_path / "app.py"
+    target.write_text(SQLI)
+
+    result = runner.invoke(app, ["check", "--json", str(target)])
+    payload = json.loads(result.stdout)
+
+    assert result.exit_code == 1
+    assert "feedback only, not the merge gate" in payload["note"]
+    assert payload["static_scan"]["dangerous_sinks"][0]["vuln_class"] == "sqli"
+    assert payload["dependency_check"] == {"packages": [{"name": "fastapi", "status": "VERIFIED"}]}
+
+
+def test_a_hallucinated_dependency_exits_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dependencies(monkeypatch, PackageStatus(name="fake-pkg", status="HALLUCINATED_404"))
+    target = tmp_path / "app.py"
+    target.write_text(CLEAN)
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 1
+    assert "fake-pkg: HALLUCINATED_404" in result.stdout
+
+
+def test_an_offline_dependency_check_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dependencies(monkeypatch, PackageStatus(name="fastapi", status="UNVERIFIED_OFFLINE"))
+    target = tmp_path / "app.py"
+    target.write_text(CLEAN)
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "fastapi: UNVERIFIED_OFFLINE" in result.stdout
+
+
+def test_a_failing_recon_part_exits_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_dependencies(monkeypatch)
+    logger = get_logger("core.recon")
+
+    def broken(bundle: object) -> StaticScanResult:
+        logger.warning("recon part sqli:app.py failed: RuntimeError: boom")
+        return StaticScanResult()
+
+    monkeypatch.setattr(main, "scan_bundle", broken)
+    target = tmp_path / "app.py"
+    target.write_text(CLEAN)
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+
+
+def test_a_manifest_file_runs_the_dependency_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _dependencies(monkeypatch, PackageStatus(name="fastapi", status="VERIFIED"))
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("fastapi==0.168.4\n")
+
+    result = runner.invoke(app, ["check", str(manifest)])
+
+    assert result.exit_code == 0
+    assert seen == [manifest]
+
+
+def test_a_directory_checks_python_and_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _dependencies(monkeypatch, PackageStatus(name="fastapi", status="VERIFIED"))
+    (tmp_path / "app.py").write_text(SQLI)
+    (tmp_path / "requirements.txt").write_text("fastapi==0.168.4\n")
+
+    result = runner.invoke(app, ["check", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "app.py:7" in result.stdout
+    assert seen == [tmp_path]
+
+
+def test_a_bandit_finding_is_printed_with_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "app.py"
+    target.write_text('password = "hardcoded_secret_value"\n')
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 1
+    assert "app.py:1" in result.stdout
+    assert "B105" in result.stdout
+
+
+def test_a_non_python_file_exits_degraded(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("hello")
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "nothing was checked" not in result.stdout
+
+
+def test_a_python_file_with_a_syntax_error_is_named_and_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "bad.py"
+    target.write_text("def f(:\n    eval(input())\n")
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "bad.py" in result.stdout
+    assert "bad.py" in result.stderr
+    assert "No dangerous calls found." not in result.stdout
+
+
+def test_a_python_file_with_spaces_and_a_syntax_error_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    target = tmp_path / "my bad.py"
+    target.write_text("def f(:\n    eval(input())\n")
+
+    result = runner.invoke(app, ["check", str(target)])
+
+    assert result.exit_code == 2
+    assert "my bad.py" in result.stdout
+    assert "my bad.py" in result.stderr
+
+
+def test_a_suffix_manifest_runs_the_dependency_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _dependencies(monkeypatch, PackageStatus(name="fastapi", status="VERIFIED"))
+    manifest = tmp_path / "dev-requirements.txt"
+    manifest.write_text("fastapi==0.168.4\n")
+
+    result = runner.invoke(app, ["check", str(manifest)])
+
+    assert result.exit_code == 0
+    assert seen == [manifest]

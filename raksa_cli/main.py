@@ -4,13 +4,26 @@ A command that is not implemented yet exits with DEGRADED. A security gate must
 never report success for a check it did not run.
 """
 
+from __future__ import annotations
+
+import asyncio
+import logging
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
 
-from raksa_cli.exit_codes import DEGRADED
+from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
+from raksa_cli.render import render_check, render_check_json
 from raksa_core import __version__
+from raksa_core.ast_recon import check_dependencies as _check_dependencies
+from raksa_core.ast_recon import scan_bundle
+from raksa_core.deps.manifest import ManifestError
+from raksa_core.loader import LoaderError, load_target
+from raksa_core.logging import get_logger
+from raksa_core.schemas import StaticScanResult
+
+LOGGER = get_logger("core.recon")
 
 app = typer.Typer(
     name="raksa",
@@ -18,6 +31,39 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+
+class _TraceWatcher(logging.Handler):
+    """Notice when a recon part failed or a Python file could not be parsed.
+
+    Filenames come from the log arguments, so a name containing spaces is
+    reported whole.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.failed = False
+        self.unchecked: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        template = record.msg if isinstance(record.msg, str) else ""
+        if template.startswith("recon part "):
+            self.failed = True
+        elif (
+            isinstance(record.args, tuple)
+            and record.args
+            and (
+                template.startswith("cannot parse %s")
+                or (record.name == "raksa.core.recon" and template.startswith("syntax error in %s"))
+            )
+        ):
+            # Read the name from the log arguments, not from the formatted
+            # text: a file name may contain spaces.
+            self._note_unchecked(str(record.args[0]))
+
+    def _note_unchecked(self, name: str) -> None:
+        if name.endswith(".py") and name not in self.unchecked:
+            self.unchecked.append(name)
 
 
 def _not_implemented(command: str) -> NoReturn:
@@ -34,10 +80,58 @@ def version() -> None:
 @app.command()
 def check(
     path: Annotated[Path, typer.Argument(exists=True, help="File or directory to check.")],
-    fast: Annotated[bool, typer.Option("--fast", help="Static checks only.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    fast: Annotated[
+        bool,
+        typer.Option("--fast", hidden=True, help="Deprecated: check is already fast."),
+    ] = False,
 ) -> None:
-    """Run the fast static checks (Flow 1)."""
-    _not_implemented("check")
+    """Run the fast, read-only static checks (Flow 1)."""
+    scan = StaticScanResult()
+    trace = _TraceWatcher()
+    if not _is_manifest(path):
+        try:
+            bundle = load_target(path)
+        except (LoaderError, OSError, ValueError) as error:
+            typer.echo(f"raksa check: {error}", err=True)
+            raise typer.Exit(DEGRADED) from None
+        LOGGER.addHandler(trace)
+        try:
+            scan = scan_bundle(bundle)
+        finally:
+            LOGGER.removeHandler(trace)
+
+    manifest = path if path.is_dir() or _is_manifest(path) else path.parent
+    try:
+        dependencies = asyncio.run(_check_dependencies(manifest))
+    except (ManifestError, OSError, ValueError) as error:
+        typer.echo(f"raksa check: dependency check failed: {error}", err=True)
+        raise typer.Exit(DEGRADED) from None
+
+    if trace.unchecked:
+        typer.echo(f"raksa check: not checked: {', '.join(trace.unchecked)}", err=True)
+    typer.echo(
+        render_check_json(scan, dependencies, unchecked=trace.unchecked)
+        if json_output
+        else render_check(scan, dependencies, unchecked=trace.unchecked)
+    )
+
+    statuses = {item.status for item in dependencies.packages}
+    if trace.failed or trace.unchecked or "UNVERIFIED_OFFLINE" in statuses:
+        raise typer.Exit(DEGRADED)
+    if scan.dangerous_sinks or scan.bandit_findings or "HALLUCINATED_404" in statuses:
+        raise typer.Exit(BLOCK)
+    raise typer.Exit(PASS)
+
+
+def _is_manifest(path: Path) -> bool:
+    """Say whether a path is a dependency manifest itself."""
+    if not path.is_file():
+        return False
+    return path.name == "pyproject.toml" or (
+        path.suffix == ".txt"
+        and (path.name.startswith("requirements") or path.name.endswith("-requirements.txt"))
+    )
 
 
 @app.command()
