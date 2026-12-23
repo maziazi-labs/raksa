@@ -36,7 +36,8 @@ samples". Veracode counts generation tasks, not samples.
 | --- | --- | --- | --- |
 | 576,000 code samples, 16 models, two languages. | Spracklen et al., *We Have a Package for You!*, USENIX Security 25, <https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen> and <https://arxiv.org/abs/2406.10279> | "we generate 576,000 code samples in two programming languages that we analyze for package hallucinations" | 2026-12-23 |
 | The share of hallucinated packages, split by model type. | Same paper, abstract | "the average percentage of hallucinated packages is at least 5.2% for commercial models and 21.7% for open-source models" | 2026-12-23 |
-| The overall package-level share and the number of unique names. | Same paper, abstract | "205,474 unique examples of hallucinated package names" | 2026-12-23 |
+| The number of unique hallucinated package names. | Same paper, abstract | "205,474 unique examples of hallucinated package names" | 2026-12-23 |
+| The overall package-level share. | Same paper, PDF | "2.23 million packages … of which 440,445 (19.7%) were determined to be hallucinations" | 2026-12-23 |
 
 Publishable form:
 
@@ -104,7 +105,7 @@ publishes no price, the row says so instead of estimating.
 | GitHub Advanced Security (Code Security) | "$30USD", "per active committer/month" | per active committer per month | <https://github.com/security/plans> | 2026-12-23 |
 | GitHub Advanced Security (Secret Protection) | "$19USD", "per active committer/month" | per active committer per month | <https://github.com/security/plans> | 2026-12-23 |
 | GitHub code scanning on public repositories | free | — | <https://docs.github.com/en/billing/concepts/product-billing/github-advanced-security> | 2026-12-23 |
-| Aikido | "$350 / month", "$700 / month", "$1,050 / month", free tier "$0" | total platform fee including 10 users, not per committer | <https://www.aikido.dev/pricing> | 2026-12-23 |
+| Aikido | monthly "$350 / month", "$700 / month", "$1,050 / month", free tier "$0"; annual toggle ("10% off"): Basic $3,780, Pro $7,560, Advanced $11,340 per year for 10 users, up to $56,700 per year for Advanced with 50 users | total platform fee (monthly includes 10 users), not per committer; annual price scales with the number of users | <https://www.aikido.dev/pricing> | 2026-12-23 |
 | Semgrep | "Starting at $30 / month per contributor"; free edition "No charge for up to 10 contributors" | per contributor per month | <https://semgrep.dev/pricing> | 2026-12-23 |
 | Snyk | "$0 / month" free; "Starting at $25 / month" for teams of up to 10 developers | per month per team | <https://snyk.io/pricing> | 2026-12-23 |
 | SonarQube Cloud | "SonarQube plan pricing starts at $34 monthly for analysis of up to 100k LOC" | maximum private lines of code, not per user | <https://www.sonarsource.com/pricing/> | 2026-12-23 |
@@ -118,8 +119,9 @@ Rules that follow from these rows:
   enterprise AppSec suites. Only GitHub publishes a per-committer price
   today, and it is $30 for Code Security. Veracode and Checkmarx publish no
   price at all.
-- Do not publish a "$30K–$500K per year" figure. No vendor in the table
-  publishes an annual price.
+- Do not publish a "$30K–$500K per year" range. The only annual prices in
+  the table are Aikido's: $3,780 (Basic, 10 users) to $56,700 (Advanced,
+  50 users) per year.
 - Do not mix units. GitHub prices per active committer, Aikido per platform
   fee including ten users, SonarQube per lines of code, Semgrep per
   contributor, Snyk per team.
@@ -148,7 +150,7 @@ Rules that follow from these rows:
 | Verdict | The CVE is real and critical, but the CVE is disputed by the vendor and "170+ AI-built apps" is not what any primary source says. |
 | Primary source | NVD record <https://nvd.nist.gov/vuln/detail/CVE-2025-48757>; researcher's statement <https://mattpalmer.io/posts/statement-on-CVE-2025-48757/> |
 | Exact wording | "identified 303 endpoints across 170 projects (approximately 10.3% of the 1645 analyzed) with inadequate RLS settings" |
-| Decision | Keep the CVE, with the dispute stated. Replace "170+ AI-built apps" with the researcher's own numbers: 303 endpoints across 170 of 1,645 scanned projects. Drop "170+" — that wording appears only in press coverage, and no primary source states a count of affected applications. Also drop any implication that the flaw is fixed: the write-up lists "Patches and Updates … None available" and the vendor's changelog never mentions the CVE. |
+| Decision | Keep the CVE, with the dispute stated. Replace "170+ AI-built apps" with the researcher's own numbers: 303 endpoints across 170 of 1,645 scanned projects. Drop "170+" — that wording appears only in press coverage, and no primary source states a count of affected applications. Also drop any implication that the flaw is fixed: the write-up lists "Patches and Updates … None available" and the vendor's changelog at <https://docs.lovable.dev/changelog> never mentions the CVE (opened 2026-12-23). |
 
 ### 3.3 The remediation-speed claim
 
@@ -174,7 +176,7 @@ Rules that follow from these rows:
 | | |
 | --- | --- |
 | Claim in the draft | "Enterprise AppSec suites (Veracode, Checkmarx, GitHub Advanced Security, Aikido) cost $30–$49/committer/month to $30K–$500K/year." |
-| Verdict | Only one of the four publishes a per-committer price, and no vendor publishes an annual price. Aikido is priced per platform, not per committer. |
+| Verdict | Only one of the four publishes a per-committer price (GitHub, $30). Only Aikido publishes annual prices ($3,780 to $56,700 per year for 10 to 50 users), and it is priced per platform, not per committer. No vendor publishes a $30K–$500K/year range. |
 | Primary sources | Section 2 of this file. |
 | Decision | Replace with the published prices in section 2, each with its own unit, or drop the pricing comparison. |
 
@@ -188,7 +190,7 @@ Rules that follow from these rows:
 | "a Cloud Security Alliance research note (April 2026)" as the source of the slopsquatting numbers | The CSA notes restate the paper and mis-state its denominators. | Cite Spracklen et al. (USENIX Security 25). |
 | "19.7% of 576,000 samples referenced at least one non-existent package" | Mixes the paper's two denominators. | "at least 5.2% for commercial models and 21.7% for open-source models" over 576,000 code samples; 205,474 unique hallucinated names. |
 | "170+ AI-built apps" affected by CVE-2025-48757 | No primary source states a count of affected apps; "170" is the researcher's count of vulnerable projects in his own scan. | "303 endpoints across 170 of 1,645 scanned projects", plus the disputed status. |
-| "$30K–$500K/year" for enterprise AppSec | No vendor publishes an annual price. | The published per-committer, per-team and per-platform prices in section 2. |
+| "$30K–$500K/year" for enterprise AppSec | No vendor in the table publishes a range like that. The only annual prices published are Aikido's ($3,780 to $56,700 per year, 10 to 50 users). | The published per-committer, per-team and per-platform prices in section 2. |
 | "Static SAST tools (Semgrep, SonarQube, CodeQL) lack runtime execution" | Kept only where a primary source supports it. | See section 5: SonarQube Cloud is static analysis; Veracode and Checkmarx both publish DAST, so they cannot be described as static-only. |
 | "Charles Jones (2026), layered AI-coding security" as a design reference | <https://charlesjones.dev/blog/semgrep-ai-assisted-development-security-scanning> returns HTTP 403 to automated requests on the check date, so the source could not be opened. | Either a person opens it and records the wording here, or drop the reference. |
 
