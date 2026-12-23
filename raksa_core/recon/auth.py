@@ -5,8 +5,9 @@ in `EndpointInfo.auth_dependencies` names a credential source that a dependency
 of the route reads: ``"header:<name>"``, ``"cookie:<name>"`` or ``"bearer"``.
 
 An empty list means that no dependency was recognised, not that the route is
-public. A dependency defined outside the bundle, or hidden behind a dynamic
-call, is invisible to static analysis.
+public. A dependency defined outside the bundle or inside a factory function,
+or a scheme this scanner does not recognise (such as `HTTPBasic`), is invisible
+to static analysis.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ _DEPENDENCY_CALLS = frozenset({"Depends", "Security"})
 _BEARER_SCHEMES = frozenset({"HTTPBearer", "OAuth2PasswordBearer", "OAuth2AuthorizationCodeBearer"})
 _HEADER_SCHEMES = frozenset({"Header", "APIKeyHeader"})
 _COOKIE_SCHEMES = frozenset({"Cookie", "APIKeyCookie"})
-_NAMED_SCHEMES = frozenset({"APIKeyHeader", "APIKeyCookie"})
 _CONTAINER_CALLS = frozenset({"APIRouter", "FastAPI"})
 _ROUTE_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
@@ -33,6 +33,7 @@ _ROUTE_METHODS = frozenset(
 # across the whole bundle, the way routes.py resolves prefixes. Two modules
 # defining the same helper name still collide. Upgrade path: per-file module
 # resolution with import aliases.
+
 
 @dataclass(frozen=True, slots=True)
 class _Declaration:
@@ -47,6 +48,7 @@ class _Declaration:
     fn: ast.FunctionDef | ast.AsyncFunctionDef | None
     """The handler, when it is defined in the bundle."""
 
+
 @dataclass(slots=True)
 class _Bundle:
     """The AST facts of the bundle needed to resolve authentication."""
@@ -56,6 +58,7 @@ class _Bundle:
     own_dependencies: dict[str, set[str]] = field(default_factory=dict)
     includes: dict[str, list[tuple[str, ast.Call]]] = field(default_factory=dict)
     declarations: dict[tuple[str, int], _Declaration] = field(default_factory=dict)
+
 
 def extract_auth_dependencies(
     files: dict[str, str],
@@ -73,6 +76,7 @@ def extract_auth_dependencies(
         route.model_copy(update={"auth_dependencies": _route_dependencies(route, bundle)})
         for route in routes
     ]
+
 
 def _build_bundle(files: Mapping[str, str]) -> _Bundle:
     """Index the definitions, dependencies and route declarations of the bundle."""
@@ -117,6 +121,7 @@ def _build_bundle(files: Mapping[str, str]) -> _Bundle:
             bundle.own_dependencies[name] |= _dependencies_kwarg(call, bundle, follow=True)
     return bundle
 
+
 def _collect_declarations(tree: ast.Module, path: str, bundle: _Bundle) -> None:
     """Collect `include_router` edges and the declaration behind each route line."""
     aliases = {
@@ -160,6 +165,7 @@ def _collect_declarations(tree: ast.Module, path: str, bundle: _Bundle) -> None:
                     fn=bundle.functions.get(handler) if handler is not None else None,
                 )
 
+
 def _route_dependencies(route: EndpointInfo, bundle: _Bundle) -> list[str]:
     """Every credential source read by the dependencies of one route."""
     found: set[str] = set()
@@ -174,6 +180,7 @@ def _route_dependencies(route: EndpointInfo, bundle: _Bundle) -> list[str]:
         if fn is not None:
             found |= _signature_dependencies(fn.args, bundle, follow=True)
     return sorted(found)
+
 
 def _owner_dependencies(owner: str, bundle: _Bundle) -> set[str]:
     """Dependencies of the router, its parent routers and its app."""
@@ -191,9 +198,8 @@ def _owner_dependencies(owner: str, bundle: _Bundle) -> set[str]:
             stack.append(parent)
     return found
 
-def _signature_dependencies(
-    args: ast.arguments, bundle: _Bundle, *, follow: bool
-) -> set[str]:
+
+def _signature_dependencies(args: ast.arguments, bundle: _Bundle, *, follow: bool) -> set[str]:
     """Dependencies declared in a function's parameters and `Annotated` metadata."""
     found: set[str] = set()
     positional = [*args.posonlyargs, *args.args]
@@ -213,6 +219,7 @@ def _signature_dependencies(
             found |= _expr_dependencies(extra.annotation, extra.arg, bundle, follow=follow)
     return found
 
+
 def _dependencies_kwarg(call: ast.Call, bundle: _Bundle, *, follow: bool) -> set[str]:
     """The `dependencies=[...]` argument of a decorator, router, app or include."""
     found: set[str] = set()
@@ -220,6 +227,7 @@ def _dependencies_kwarg(call: ast.Call, bundle: _Bundle, *, follow: bool) -> set
         if keyword.arg == "dependencies":
             found |= _expr_dependencies(keyword.value, None, bundle, follow=follow)
     return found
+
 
 def _expr_dependencies(
     expr: ast.expr | None,
@@ -270,6 +278,7 @@ def _expr_dependencies(
                     return _signature_dependencies(fn.args, bundle, follow=False)
     return set()
 
+
 def _dependency_expr(call: ast.Call) -> ast.expr | None:
     """The callable a `Depends(...)` or `Security(...)` names."""
     if call.args:
@@ -278,6 +287,7 @@ def _dependency_expr(call: ast.Call) -> ast.expr | None:
         if keyword.arg == "dependency":
             return keyword.value
     return None
+
 
 def _credential_from_call(call: ast.Call, param_name: str | None) -> str | None:
     """The credential source a FastAPI security scheme reads."""
@@ -290,6 +300,7 @@ def _credential_from_call(call: ast.Call, param_name: str | None) -> str | None:
         return f"cookie:{_scheme_name(call, param_name, 'cookie')}"
     return None
 
+
 def _scheme_name(call: ast.Call, param_name: str | None, default: str) -> str:
     """The HTTP header or cookie name a scheme reads."""
     for keyword in call.keywords:
@@ -297,11 +308,23 @@ def _scheme_name(call: ast.Call, param_name: str | None, default: str) -> str:
             literal = _literal_str(keyword.value)
             if literal is not None:
                 return literal
-    if _short_name(_dotted_name(call.func)) in _NAMED_SCHEMES and call.args:
-        literal = _literal_str(call.args[0])
-        if literal is not None:
-            return literal
-    return param_name if param_name is not None else default
+    name = param_name if param_name is not None else default
+    # FastAPI converts underscores in Header parameter names to hyphens unless
+    # the call opts out; Cookie names are never converted.
+    if _short_name(_dotted_name(call.func)) == "Header" and not _disables_convert_underscores(call):
+        return name.replace("_", "-")
+    return name
+
+
+def _disables_convert_underscores(call: ast.Call) -> bool:
+    """Whether the `Header` call sets `convert_underscores=False`."""
+    return any(
+        keyword.arg == "convert_underscores"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is False
+        for keyword in call.keywords
+    )
+
 
 def _arg_or_keyword(call: ast.Call, index: int, name: str) -> ast.expr | None:
     if len(call.args) > index:
@@ -311,10 +334,12 @@ def _arg_or_keyword(call: ast.Call, index: int, name: str) -> ast.expr | None:
             return keyword.value
     return None
 
+
 def _literal_str(node: ast.expr | None) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return None
+
 
 def _dotted_name(node: ast.expr) -> str | None:
     if isinstance(node, ast.Name):
@@ -323,6 +348,7 @@ def _dotted_name(node: ast.expr) -> str | None:
         base = _dotted_name(node.value)
         return f"{base}.{node.attr}" if base is not None else None
     return None
+
 
 def _short_name(node: ast.expr | str | None) -> str | None:
     if isinstance(node, ast.expr):
