@@ -9,6 +9,7 @@ import re
 
 import pytest
 
+import raksa_core.sandbox.canary as canary_module
 from raksa_core.redaction import CANARY_CAPTURED, Redactor
 from raksa_core.sandbox.base import CanarySet
 from raksa_core.sandbox.canary import (
@@ -23,18 +24,6 @@ from raksa_core.sandbox.canary import (
 )
 
 CANARY_FORMAT = re.compile(r"[0-9a-f]{32}")
-
-
-class _RecordingRedactor(Redactor):
-    """A redactor that remembers every registration, in the order it happened."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.registered: list[str] = []
-
-    def add_canary(self, value: str) -> None:
-        self.registered.append(value)
-        super().add_canary(value)
 
 
 def test_a_canary_value_is_thirty_two_lowercase_hex_characters() -> None:
@@ -88,10 +77,28 @@ def test_every_value_is_registered_with_the_redactor() -> None:
         assert redactor.redact(f"leaked {value}") == f"leaked {CANARY_CAPTURED}"
 
 
-def test_a_value_is_registered_before_the_set_is_returned() -> None:
-    redactor = _RecordingRedactor()
+def test_a_value_is_registered_before_the_next_one_is_generated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The redactor knows a value before another value exists."""
+    events: list[str] = []
+    real = canary_module.generate_canary_value
+
+    def spy() -> str:
+        events.append("generated")
+        return real()
+
+    monkeypatch.setattr(canary_module, "generate_canary_value", spy)
+
+    class _OrderRedactor(Redactor):
+        def add_canary(self, value: str) -> None:
+            events.append("registered")
+            super().add_canary(value)
+
+    redactor = _OrderRedactor()
     canaries = generate_canaries(redactor)
-    assert redactor.registered == list(canaries.values.values())
+    assert events == ["generated", "registered"] * len(CANARY_TYPES)
+    assert redactor.redact(canaries.values["tenant_b"]) == CANARY_CAPTURED
 
 
 def test_the_target_reads_the_tenant_and_the_sqlite_secret_from_the_environment() -> None:
@@ -131,6 +138,13 @@ def test_the_values_never_appear_in_a_repr() -> None:
     text = repr(canaries)
     for value in canaries.values.values():
         assert value not in text
+
+
+def test_the_planted_file_never_prints_its_content() -> None:
+    """The file carries a canary value, so it stays out of the repr too."""
+    canaries = generate_canaries(Redactor())
+    planted = canary_file(canaries)
+    assert planted.content not in repr(planted)
 
 
 def test_a_set_without_the_file_canary_cannot_produce_the_file() -> None:

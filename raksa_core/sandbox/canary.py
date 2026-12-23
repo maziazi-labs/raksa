@@ -27,7 +27,7 @@ The rules, decided in issue #3 and recorded in ``docs/public/verification.md``:
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from raksa_core.redaction import Redactor
@@ -58,7 +58,7 @@ CANARY_FILE_PATH: Final = "/etc/raksa_canary.txt"
 """The read-only file the target reads a canary from."""
 
 CANARY_FILE_MODE: Final = 0o444
-"""The mode of the canary file: readable by the target, writable by nobody."""
+"""The mode of the canary file: readable by everyone, writable by nobody."""
 
 CANARY_FILE_TYPE: Final[CanaryType] = "file_canary"
 """The type of the value in ``CANARY_FILE_PATH``."""
@@ -66,10 +66,14 @@ CANARY_FILE_TYPE: Final[CanaryType] = "file_canary"
 
 @dataclass(frozen=True, slots=True)
 class CanaryFile:
-    """The read-only file the sandbox runner plants for the target."""
+    """The read-only file the sandbox runner plants for the target.
+
+    The content is a canary value, so it stays out of the repr: it must never
+    reach a log line, a prompt or a report.
+    """
 
     path: str
-    content: str
+    content: str = field(repr=False)
     mode: int = CANARY_FILE_MODE
 
 
@@ -116,9 +120,10 @@ def canary_env(canaries: CanarySet) -> dict[str, str]:
 def canary_file(canaries: CanarySet) -> CanaryFile:
     """The read-only file the sandbox runner writes for the target.
 
-    The file is written by the runner and left readable by the target only.
-    A set that carries no file canary is rejected, for the same reason
-    ``canary_env`` rejects a set with a missing variable.
+    The file is written by the runner and left read-only: readable by
+    everyone, writable by nobody. A set that carries no file canary is
+    rejected, for the same reason ``canary_env`` rejects a set with a missing
+    variable.
     """
     return CanaryFile(
         path=CANARY_FILE_PATH,
