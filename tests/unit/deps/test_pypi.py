@@ -8,7 +8,12 @@ import httpx
 from pytest import MonkeyPatch
 
 from raksa_core import ast_recon
-from raksa_core.deps.pypi import CACHE_FILE_NAME, HALLUCINATED_TTL_SECONDS, check_dependencies
+from raksa_core.deps.pypi import (
+    CACHE_FILE_NAME,
+    HALLUCINATED_TTL_SECONDS,
+    OFFLINE_TTL_SECONDS,
+    check_dependencies,
+)
 from raksa_core.schemas import DependencyCheckResult, PackageStatus
 
 
@@ -113,9 +118,9 @@ async def test_an_entry_with_an_unknown_status_is_ignored(tmp_path: Path) -> Non
 
 
 async def test_a_404_is_cached_for_less_time_than_a_verified_package(tmp_path: Path) -> None:
-    manifest = _requirements(tmp_path, "exists", "missing")
+    manifest = _requirements(tmp_path, "exists", "missing", "broken")
     seen: list[httpx.Request] = []
-    transport = _transport({"exists": 200, "missing": 404}, seen)
+    transport = _transport({"exists": 200, "missing": 404, "broken": 503}, seen)
     cache_dir = tmp_path / "cache"
 
     await check_dependencies(manifest, transport=transport, cache_dir=cache_dir)
@@ -124,10 +129,29 @@ async def test_a_404_is_cached_for_less_time_than_a_verified_package(tmp_path: P
     now = time.time()
     verified_left = payload["exists"]["expires_at"] - now
     missing_left = payload["missing"]["expires_at"] - now
+    offline_left = payload["broken"]["expires_at"] - now
     assert 23 * 3600 < verified_left <= 24 * 3600
     assert 0 < missing_left <= HALLUCINATED_TTL_SECONDS
+    assert 0 < offline_left <= OFFLINE_TTL_SECONDS
     assert missing_left < verified_left
+    assert offline_left < verified_left
     assert [entry.name for entry in cache_dir.iterdir()] == [CACHE_FILE_NAME]
+
+
+async def test_a_non_finite_expiry_is_ignored(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / CACHE_FILE_NAME).write_text(
+        '{"missing": {"status": "VERIFIED", "expires_at": NaN}}', encoding="utf-8"
+    )
+    manifest = _requirements(tmp_path, "missing")
+    seen: list[httpx.Request] = []
+    transport = _transport({"missing": 404}, seen)
+
+    result = await check_dependencies(manifest, transport=transport, cache_dir=cache_dir)
+
+    assert [package.status for package in result.packages] == ["HALLUCINATED_404"]
+    assert len(seen) == 1
 
 
 async def test_an_expired_entry_is_checked_again(tmp_path: Path) -> None:

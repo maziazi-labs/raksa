@@ -11,6 +11,7 @@ does not exist today can be registered tomorrow.
 import asyncio
 import contextlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -43,6 +44,9 @@ CACHE_TTL_SECONDS = 24 * 60 * 60
 HALLUCINATED_TTL_SECONDS = 60 * 60
 """How long a 404 stays valid: the name can be registered later."""
 
+OFFLINE_TTL_SECONDS = 15 * 60
+"""How long a failed lookup stays valid: the network can come back sooner."""
+
 CACHE_FILE_NAME = "pypi.json"
 """The cache file inside the user cache directory."""
 
@@ -56,7 +60,7 @@ _CACHE_STATUSES: tuple[CacheStatus, ...] = ("VERIFIED", "HALLUCINATED_404", "UNV
 _TTL: dict[CacheStatus, int] = {
     "VERIFIED": CACHE_TTL_SECONDS,
     "HALLUCINATED_404": HALLUCINATED_TTL_SECONDS,
-    "UNVERIFIED_OFFLINE": CACHE_TTL_SECONDS,
+    "UNVERIFIED_OFFLINE": OFFLINE_TTL_SECONDS,
 }
 
 
@@ -164,7 +168,7 @@ def _load_cache(path: Path) -> dict[str, CacheEntry]:
             continue
         if isinstance(expires_at, bool) or not isinstance(expires_at, int | float):
             continue
-        if expires_at <= now:
+        if not math.isfinite(expires_at) or expires_at <= now:
             continue
         entries[name] = (status, float(expires_at))
     return entries
