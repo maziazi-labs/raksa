@@ -1,5 +1,6 @@
 """Tests for the plain-English hint templates."""
 
+import re
 from typing import cast, get_args
 
 import pytest
@@ -43,10 +44,7 @@ def test_every_vulnerability_class_renders_a_hint(vuln_class: VulnClass) -> None
 def test_the_main_text_has_no_codes_scores_or_jargon(vuln_class: VulnClass) -> None:
     main_text = render_hint(_sink(vuln_class)).split("```python", 1)[0].lower()
 
-    assert "cwe" not in main_text
-    assert "cvss" not in main_text
-    for jargon in ("idor", "sqli", "rce", "ssrf", "orm", "sql injection"):
-        assert jargon not in main_text
+    assert re.search(r"\b(?:cwe|cvss|idor|sqli|rce|ssrf|orm|sql injection)\b", main_text) is None
 
 
 def test_a_class_without_a_template_fails() -> None:
