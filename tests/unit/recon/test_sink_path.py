@@ -173,8 +173,9 @@ def remove(name: str) -> None:
 
 def test_a_send_file_helper_that_serves_a_parameter_is_a_sink() -> None:
     source = """\
+from flask import send_file
+
 from fastapi import FastAPI
-from fastapi.responses import send_file
 
 app = FastAPI()
 
@@ -202,6 +203,57 @@ def read(request: Request) -> str:
     assert _calls(source) == ["open"]
 
 
+def test_a_method_that_shares_the_name_of_a_helper_is_not_a_sink() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/download")
+def download(name: str):
+    return self.download_file(name)
+"""
+
+    assert _sinks(source) == []
+
+
+def test_a_branch_that_rebinds_a_parameter_does_not_clear_it() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str = "") -> str:
+    if not name:
+        name = "index.html"
+    return open(f"/srv/uploads/{name}").read()
+"""
+
+    assert _calls(source) == ["open"]
+
+
+def test_an_except_branch_that_rebinds_a_parameter_does_not_clear_it() -> None:
+    source = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str) -> str:
+    try:
+        number = int(name)
+    except ValueError:
+        name = "index.html"
+    return open(f"/srv/uploads/{name}").read()
+"""
+
+    assert _calls(source) == ["open"]
+
+
 def test_a_function_that_is_not_a_route_handler_is_not_a_sink() -> None:
     assert _sinks(HELPER_PATH) == []
 
@@ -220,7 +272,7 @@ def read(request: Request) -> str:
 
 def test_an_aliased_import_is_still_the_module_it_came_from() -> None:
     source = """\
-from shutil import copy
+from shutil import copy as cp
 
 from fastapi import FastAPI
 
@@ -229,10 +281,44 @@ app = FastAPI()
 
 @app.get("/copy")
 def copy_file(name: str) -> None:
-    copy(name, "/tmp/copy")
+    cp(name, "/tmp/copy")
 """
 
     assert _calls(source) == ["shutil.copy"]
+
+
+def test_an_aliased_os_import_is_still_an_os_call() -> None:
+    source = """\
+from os import remove as rm
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/remove")
+def remove(name: str) -> None:
+    rm(name)
+"""
+
+    assert _calls(source) == ["os.remove"]
+
+
+def test_an_aliased_path_import_still_builds_a_path() -> None:
+    source = """\
+from pathlib import Path as P
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/read")
+def read(name: str) -> str:
+    return P("/srv/uploads").joinpath(name).read_text()
+"""
+
+    assert _calls(source) == ["Path.read_text"]
 
 
 def test_a_helper_that_receives_a_parameter_is_not_a_sink() -> None:

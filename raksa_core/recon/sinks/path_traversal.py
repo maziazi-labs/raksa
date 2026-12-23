@@ -121,12 +121,13 @@ class _Imports:
     """The module level imports of one file.
 
     They tell an aliased call apart from an unrelated one: `sh.copy` is a
-    `shutil` call when the file imported `shutil as sh`.
+    `shutil` call when the file imported `shutil as sh`, and `cp` is a
+    `shutil.copy` call when the file imported `copy as cp`.
     """
 
     def __init__(self) -> None:
         self.modules: dict[str, str] = {}
-        self.from_modules: dict[str, str] = {}
+        self.from_modules: dict[str, tuple[str, str]] = {}
 
     def dotted(self, node: ast.expr) -> str | None:
         """Return the dotted path of a name or an attribute chain."""
@@ -139,6 +140,19 @@ class _Imports:
             return f"{owner}.{node.attr}"
         return None
 
+    def is_imported_module(self, node: ast.expr) -> bool:
+        """Say whether a name refers to a module the file imported."""
+        if not isinstance(node, ast.Name):
+            return False
+        return node.id in self.modules
+
+    def is_path_constructor(self, name: str) -> bool:
+        """Say whether a name builds a `pathlib.Path`."""
+        if name == "Path":
+            return True
+        imported = self.from_modules.get(name)
+        return imported is not None and imported == ("pathlib", "Path")
+
 
 def _collect_imports(tree: ast.Module) -> _Imports:
     """Read the imports of a module."""
@@ -149,11 +163,13 @@ def _collect_imports(tree: ast.Module) -> _Imports:
                 if alias.asname:
                     imports.modules[alias.asname] = alias.name
                 else:
-                    imports.modules[alias.name.split(".")[0]] = alias.name.split(".")[0]
+                    root = alias.name.split(".")[0]
+                    imports.modules[root] = root
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             for alias in node.names:
-                imports.from_modules[alias.asname or alias.name] = module
+                local = alias.asname or alias.name
+                imports.from_modules[local] = (module, alias.name)
     return imports
 
 
@@ -180,26 +196,26 @@ def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
         yield from _own_nodes(child)
 
 
-def _is_path_expression(node: ast.expr, known: set[str]) -> bool:
+def _is_path_expression(node: ast.expr, known: set[str], imports: _Imports) -> bool:
     """Say whether an expression builds a path, given the paths it may use."""
     if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name) and node.func.id == "Path":
+        if isinstance(node.func, ast.Name) and imports.is_path_constructor(node.func.id):
             return True
         if isinstance(node.func, ast.Attribute) and node.func.attr == "Path":
             return True
         if isinstance(node.func, ast.Attribute) and node.func.attr in _PATH_METHODS:
-            return _is_path_expression(node.func.value, known)
+            return _is_path_expression(node.func.value, known, imports)
         return False
     if isinstance(node, ast.Attribute) and node.attr in _PATH_METHODS:
-        return _is_path_expression(node.value, known)
+        return _is_path_expression(node.value, known, imports)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        return _is_path_expression(node.left, known)
+        return _is_path_expression(node.left, known, imports)
     if isinstance(node, ast.Name):
         return node.id in known
     return False
 
 
-def _collect_module_paths(tree: ast.Module) -> set[str]:
+def _collect_module_paths(tree: ast.Module, imports: _Imports) -> set[str]:
     """Return the names of the module level constants that hold a path."""
     assignments: list[tuple[list[ast.expr], ast.expr]] = []
     for statement in tree.body:
@@ -212,7 +228,7 @@ def _collect_module_paths(tree: ast.Module) -> set[str]:
     while changed:
         changed = False
         for targets, value in assignments:
-            if not _is_path_expression(value, names):
+            if not _is_path_expression(value, names, imports):
                 continue
             for target in targets:
                 if isinstance(target, ast.Name) and target.id not in names:
@@ -277,6 +293,10 @@ class _HandlerScan:
     The scan keeps two sets of names. The tainted names hold a value that
     comes from the request. The path names hold a `pathlib.Path`. A name in
     both is a path that comes from the request.
+
+    A block that rebinds a name does not clear it. The name stays tainted
+    when any path through the block leaves it tainted, because the branch that
+    does not rebind it still runs.
     """
 
     def __init__(self, file: str, handler: str, imports: _Imports, module_paths: set[str]) -> None:
@@ -310,6 +330,26 @@ class _HandlerScan:
         for statement in body:
             self._read_statement(statement)
 
+    def _read_branches(self, bodies: list[list[ast.stmt]]) -> None:
+        """Read the branches of a statement and merge what they leave behind.
+
+        Every branch starts from the same state. A name stays tainted after
+        the block when any branch leaves it tainted: the branch that does not
+        rebind it still runs.
+        """
+        tainted_before = set(self.tainted)
+        paths_before = set(self.paths)
+        tainted_after = set(tainted_before)
+        paths_after = set(paths_before)
+        for body in bodies:
+            self.tainted = set(tainted_before)
+            self.paths = set(paths_before)
+            self._read_body(body)
+            tainted_after |= self.tainted
+            paths_after |= self.paths
+        self.tainted = tainted_after
+        self.paths = paths_after
+
     def _read_statement(self, statement: ast.stmt) -> None:
         """Read one statement and everything it contains."""
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -317,6 +357,7 @@ class _HandlerScan:
             # not the values of the handler that is being read.
             return
         self._read_walrus(statement)
+        self._read_comprehensions(statement)
         self._read_sinks(statement)
         if isinstance(statement, ast.Assign):
             tainted = self._is_tainted(statement.value)
@@ -334,33 +375,36 @@ class _HandlerScan:
             tainted = self._is_tainted(statement.iter)
             is_path = self._is_path(statement.iter)
             self._bind(statement.target, tainted, is_path)
-            self._read_body(statement.body)
-            self._read_body(statement.orelse)
+            self._read_branches([statement.body, statement.orelse])
         elif isinstance(statement, ast.If | ast.While):
-            self._read_body(statement.body)
-            self._read_body(statement.orelse)
+            self._read_branches([statement.body, statement.orelse])
         elif isinstance(statement, ast.With | ast.AsyncWith):
             for item in statement.items:
                 if item.optional_vars is not None:
                     tainted = self._is_tainted(item.context_expr)
                     is_path = self._is_path(item.context_expr)
                     self._bind(item.optional_vars, tainted, is_path)
-            self._read_body(statement.body)
-        elif isinstance(statement, ast.Try):
-            self._read_body(statement.body)
-            for handler in statement.handlers:
-                self._read_body(handler.body)
-            self._read_body(statement.orelse)
-            self._read_body(statement.finalbody)
+            self._read_branches([statement.body])
+        elif isinstance(statement, ast.Try | ast.TryStar):
+            bodies = [statement.body, statement.orelse, statement.finalbody]
+            bodies.extend(handler.body for handler in statement.handlers)
+            self._read_branches(bodies)
         elif isinstance(statement, ast.Match):
-            for case in statement.cases:
-                self._read_body(case.body)
+            self._read_branches([case.body for case in statement.cases])
 
     def _read_walrus(self, statement: ast.stmt) -> None:
         """Bind the names that a walrus operator creates inside a statement."""
         for node in _own_nodes(statement):
             if isinstance(node, ast.NamedExpr):
                 self._bind(node.target, self._is_tainted(node.value), self._is_path(node.value))
+
+    def _read_comprehensions(self, statement: ast.stmt) -> None:
+        """Bind the names that a comprehension creates inside a statement."""
+        for node in _own_nodes(statement):
+            if isinstance(node, ast.comprehension):
+                tainted = self._is_tainted(node.iter)
+                is_path = self._is_path(node.iter)
+                self._bind(node.target, tainted, is_path)
 
     def _read_sinks(self, statement: ast.stmt) -> None:
         """Report the file accesses of one statement that a route parameter reaches."""
@@ -463,7 +507,7 @@ class _HandlerScan:
     def _is_path_constructor(self, node: ast.expr) -> bool:
         """Say whether a call builds a `pathlib.Path`."""
         if isinstance(node, ast.Name):
-            return node.id == "Path"
+            return self.imports.is_path_constructor(node.id)
         if isinstance(node, ast.Attribute):
             return node.attr == "Path"
         return False
@@ -481,13 +525,15 @@ class _HandlerScan:
 
     def _sink_for_name(self, call: ast.Call, name: str) -> tuple[str, list[ast.expr]] | None:
         """Return the sink of a call that is made by name."""
-        module = self.imports.from_modules.get(name)
+        imported = self.imports.from_modules.get(name)
+        module = imported[0] if imported is not None else None
+        original = imported[1] if imported is not None else name
         if name == "open":
             return ("open", self._argument(call, 0, ("file",)))
-        if module == "shutil" and name in _SHUTIL_FUNCTIONS:
-            return (f"shutil.{name}", self._all_paths(call))
-        if module == "os" and name in _OS_FILE_FUNCTIONS:
-            return (f"os.{name}", self._all_paths(call))
+        if module == "shutil" and original in _SHUTIL_FUNCTIONS:
+            return (f"shutil.{original}", self._all_paths(call))
+        if module == "os" and original in _OS_FILE_FUNCTIONS:
+            return (f"os.{original}", self._all_paths(call))
         if name in _FILE_RESPONSE_NAMES:
             return (name, self._argument(call, 0, ("path", "filename")))
         if name in _SEND_FILE_NAMES:
@@ -501,7 +547,7 @@ class _HandlerScan:
         name = function.attr
         if name in _PATH_READ_METHODS and self._is_path(function.value):
             return (f"Path.{name}", [function.value])
-        if name in _SEND_FILE_NAMES:
+        if name in _SEND_FILE_NAMES and self.imports.is_imported_module(function.value):
             return (name, self._send_file_paths(call, name))
         owner = self.imports.dotted(function.value)
         if owner == "shutil" and name in _SHUTIL_FUNCTIONS:
@@ -546,7 +592,7 @@ def find_path_traversal_sinks(file: str, tree: ast.Module) -> list[SinkInfo]:
     whether the guard holds.
     """
     imports = _collect_imports(tree)
-    module_paths = _collect_module_paths(tree)
+    module_paths = _collect_module_paths(tree, imports)
     sinks: list[SinkInfo] = []
     for handler, function in _route_handlers(tree):
         scan = _HandlerScan(file=file, handler=handler, imports=imports, module_paths=module_paths)
