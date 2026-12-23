@@ -50,8 +50,9 @@ class LLMCompletion[ContractT: Contract]:
     it includes failed provider attempts, backoff sleeps, repair retries and the
     fallback model when one was used. `model` is the model that answered.
     `input_tokens` and `output_tokens` are cumulative over repair retries and
-    are `None` when the provider did not report usage, so an unknown count is
-    distinguishable from a real zero.
+    are `None` when the provider did not report complete usage for every
+    response of the call, so an unknown count is distinguishable from a real
+    zero.
     """
 
     output: ContractT
@@ -179,16 +180,22 @@ class OpenAICompatibleLLM:
         messages: list[ChatCompletionMessageParam],
         response_model: type[ContractT],
     ) -> tuple[ContractT, str, int | None, int | None]:
-        totals: tuple[int, int] | None = None
+        totals = [0, 0]
+        responses = 0
+        usage_complete = True
 
-        def capture_usage(usage: Any, *, attempt_number: int = 0) -> None:
-            nonlocal totals
-            counts = _token_count(usage)
-            if counts is not None:
-                totals = counts
+        def record_usage(response: Any) -> None:
+            nonlocal responses, usage_complete
+            responses += 1
+            counts = _token_count(getattr(response, "usage", None))
+            if counts is None:
+                usage_complete = False
+                return
+            totals[0] += counts[0]
+            totals[1] += counts[1]
 
         hooks = Hooks()
-        hooks.on(HookName.COMPLETION_USAGE, capture_usage)
+        hooks.on(HookName.COMPLETION_RESPONSE, record_usage)
         parsed, completion = await self._client.chat.completions.create_with_completion(
             model=model,
             response_model=response_model,
@@ -196,10 +203,8 @@ class OpenAICompatibleLLM:
             max_retries=MAX_REPAIR_RETRIES,
             hooks=hooks,
         )
-        if totals is None:
-            totals = _token_count(completion)
-        input_tokens = totals[0] if totals is not None else None
-        output_tokens = totals[1] if totals is not None else None
         reported = getattr(completion, "model", None)
         served_model = reported if isinstance(reported, str) and reported else model
-        return cast(ContractT, parsed), served_model, input_tokens, output_tokens
+        if not responses or not usage_complete:
+            return cast(ContractT, parsed), served_model, None, None
+        return cast(ContractT, parsed), served_model, totals[0], totals[1]

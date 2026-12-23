@@ -294,3 +294,30 @@ async def test_reported_zero_usage_stays_zero(fake_llm: Any) -> None:
 
     assert result.input_tokens == 0
     assert result.output_tokens == 0
+
+
+async def test_partially_reported_usage_across_repairs_is_none(fake_llm: Any) -> None:
+    responses = [_invalid(PRIMARY), _valid(PRIMARY, 4)]
+    payload = json.loads(responses[1].content)
+    del payload["usage"]
+    responses[1] = httpx2.Response(200, json=payload)
+    provider, llm = await fake_llm(lambda _body: responses.pop(0))
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 4
+    assert len(provider.requests) == 2
+    assert result.input_tokens is None
+    assert result.output_tokens is None
+
+
+async def test_usage_with_only_prompt_tokens_is_none(fake_llm: Any) -> None:
+    payload = _completion(PRIMARY, json.dumps({"value": 4}))
+    payload["usage"] = {"prompt_tokens": 4}
+    _provider, llm = await fake_llm(lambda _body: httpx2.Response(200, json=payload))
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 4
+    assert result.input_tokens is None
+    assert result.output_tokens is None
