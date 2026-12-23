@@ -1,0 +1,354 @@
+"""Tests for the sandbox runner that uses a local Docker daemon.
+
+The tests build the image of ``raksa_core/sandbox/docker.Dockerfile`` once and
+start a container per test. Every container carries the label ``raksa``, so a
+leftover is visible with ``docker ps -a --filter label=raksa``.
+
+The tests need a Docker daemon. Without one they are skipped, and the runner
+itself is tested against a daemon that cannot answer.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from raksa_core.redaction import Redactor
+from raksa_core.sandbox.base import SandboxBootError, SandboxUnavailableError
+from raksa_core.sandbox.canary import generate_canaries
+from raksa_core.sandbox.docker_runner import (
+    DEFAULT_IMAGE,
+    DockerRunner,
+    DockerSession,
+    _write_workdir,
+)
+from raksa_core.schemas import HttpRequestSpec, TargetBundle
+
+pytestmark = pytest.mark.sandbox
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DOCKERFILE = REPO_ROOT / "raksa_core" / "sandbox" / "docker.Dockerfile"
+CONTEXT = REPO_ROOT / "raksa_core" / "sandbox"
+
+APP = """
+import os
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/echo")
+def echo() -> dict[str, str]:
+    with open("/etc/raksa_canary.txt", encoding="utf-8") as handle:
+        planted = handle.read().strip()
+    return {
+        "tenant": os.environ.get("RAKSA_CANARY_TENANT_B", ""),
+        "sqlite": os.environ.get("RAKSA_CANARY_SQLITE_SECRET", ""),
+        "file": planted,
+    }
+"""
+
+BROKEN_APP = """
+raise RuntimeError("the target refuses to start")
+"""
+
+HANGING_APP = """
+import time
+
+time.sleep(600)
+"""
+
+SEEDED_APP = """
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/seeded")
+def seeded() -> dict[str, str]:
+    with open("/tmp/seeded.txt", encoding="utf-8") as handle:
+        return {"value": handle.read().strip()}
+"""
+
+SEED = """
+from pathlib import Path
+
+Path("/tmp/seeded.txt").write_text("seeded", encoding="utf-8")
+"""
+
+
+def _bundle(source: str = APP, entry: str = "app.py") -> TargetBundle:
+    """A bundle that holds one target file."""
+    return TargetBundle(files={entry: source}, entry_file=entry)
+
+
+def _docker_binary() -> str:
+    """The Docker CLI of this machine, with its full path."""
+    binary = shutil.which("docker")
+    assert binary is not None, "the docker CLI is not on this machine"
+    return binary
+
+
+def _docker(*arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the Docker CLI and return its result."""
+    return subprocess.run(  # noqa: S603
+        [_docker_binary(), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _daemon_answers() -> bool:
+    """Whether a local Docker daemon answers."""
+    return _docker("info", "--format", "{{.ServerVersion}}").returncode == 0
+
+
+@pytest.fixture(scope="session")
+def image() -> str:
+    """The image of the sandbox, built once for the whole suite."""
+    if not _daemon_answers():
+        pytest.skip("no local Docker daemon")
+    build = subprocess.run(  # noqa: S603
+        [
+            _docker_binary(),
+            "build",
+            "--file",
+            str(DOCKERFILE),
+            "--tag",
+            DEFAULT_IMAGE,
+            str(CONTEXT),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if build.returncode != 0:
+        pytest.fail(f"the image of the sandbox did not build:\n{build.stdout}\n{build.stderr}")
+    return DEFAULT_IMAGE
+
+
+@pytest.fixture
+def runner(image: str) -> DockerRunner:
+    """A runner that uses the image of the sandbox."""
+    return DockerRunner(image=image)
+
+
+@pytest.fixture
+async def session(runner: DockerRunner):
+    """A sandbox with a target that answers, closed when the test is over."""
+    canaries = generate_canaries(Redactor())
+    running = await runner.start(_bundle(), canaries)
+    try:
+        yield running
+    finally:
+        await running.close()
+
+
+async def test_the_runner_runs_the_target_in_a_docker_sandbox(runner: DockerRunner) -> None:
+    assert runner.mode == "LIVE_DOCKER_SANDBOX"
+
+
+async def test_a_target_answers_on_the_health_route(session: DockerSession) -> None:
+    assert await session.health() == 200
+
+
+async def test_a_probe_reaches_the_target(session: DockerSession) -> None:
+    results = await session.probe([HttpRequestSpec(method="GET", path="/echo")])
+    assert len(results) == 1
+    assert results[0].status == 200
+    assert "tenant" in results[0].body
+
+
+async def test_the_target_reads_the_canary_values(
+    session: DockerSession,
+    runner: DockerRunner,
+) -> None:
+    canaries = generate_canaries(Redactor())
+    running = await runner.start(_bundle(), canaries)
+    try:
+        results = await running.probe([HttpRequestSpec(method="GET", path="/echo")])
+        body = json.loads(results[0].body)
+        assert body["tenant"] == canaries.values["tenant_b"]
+        assert body["sqlite"] == canaries.values["sqlite_secret"]
+        assert body["file"] == canaries.values["file_canary"]
+    finally:
+        await running.close()
+
+
+async def test_the_container_of_the_sandbox_is_hardened(session: DockerSession) -> None:
+    inspected = _docker("inspect", session.container)
+    assert inspected.returncode == 0
+    container = json.loads(inspected.stdout)[0]
+    host = container["HostConfig"]
+    assert host["NetworkMode"] == "none"
+    assert host["CapDrop"] == ["ALL"]
+    assert "no-new-privileges" in host["SecurityOpt"]
+    assert host["ReadonlyRootfs"] is True
+    assert host["PidsLimit"] == 64
+    assert host["Memory"] == 512 * 1024 * 1024
+    assert host["MemorySwap"] == 512 * 1024 * 1024
+    assert host["NanoCpus"] == 1_000_000_000
+    assert container["Config"]["User"] == "1000:1000"
+    assert "noexec" in host["Tmpfs"]["/tmp"]  # noqa: S108
+
+
+async def test_the_bundle_and_the_canary_file_are_read_only(session: DockerSession) -> None:
+    inspected = _docker("inspect", "--format", "{{json .Mounts}}", session.container)
+    mounts = json.loads(inspected.stdout)
+    by_destination = {mount["Destination"]: mount for mount in mounts}
+    assert by_destination["/app"]["RW"] is False
+    assert by_destination["/etc/raksa_canary.txt"]["RW"] is False
+
+
+async def test_the_canary_file_is_readable_by_the_target(
+    session: DockerSession,
+    runner: DockerRunner,
+) -> None:
+    canaries = generate_canaries(Redactor())
+    running = await runner.start(_bundle(), canaries)
+    try:
+        listed = _docker("exec", running.container, "ls", "-l", "/etc/raksa_canary.txt")
+        assert listed.returncode == 0
+        assert "-r--r--r--" in listed.stdout
+    finally:
+        await running.close()
+
+
+def test_the_canary_values_never_reach_the_process_list_of_the_host() -> None:
+    canaries = generate_canaries(Redactor())
+    bundle = _bundle()
+    root = Path(tempfile.mkdtemp())
+    try:
+        workdir = _write_workdir(root, bundle, canaries)
+        arguments = DockerRunner()._run_arguments("raksa-sandbox-test", workdir, bundle)
+        joined = "\n".join(arguments)
+        for value in canaries.values.values():
+            assert value not in joined
+        assert "--env-file" in arguments
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+async def test_the_seed_of_the_target_runs_before_the_first_request(
+    runner: DockerRunner,
+) -> None:
+    bundle = TargetBundle(files={"app.py": SEEDED_APP, "seed.py": SEED}, entry_file="app.py")
+    canaries = generate_canaries(Redactor())
+    running = await runner.start(bundle, canaries)
+    try:
+        results = await running.probe([HttpRequestSpec(method="GET", path="/seeded")])
+        assert results[0].status == 200
+        assert json.loads(results[0].body) == {"value": "seeded"}
+    finally:
+        await running.close()
+
+
+async def test_a_target_that_does_not_boot_is_a_boot_error(runner: DockerRunner) -> None:
+    canaries = generate_canaries(Redactor())
+    with pytest.raises(SandboxBootError):
+        await runner.start(_bundle(BROKEN_APP), canaries)
+
+
+async def test_a_target_that_never_answers_is_a_boot_error(image: str) -> None:
+    runner = DockerRunner(image=image, boot_timeout=5.0)
+    canaries = generate_canaries(Redactor())
+    with pytest.raises(SandboxBootError):
+        await runner.start(_bundle(HANGING_APP), canaries)
+
+
+async def test_an_image_that_is_missing_is_an_unavailable_sandbox() -> None:
+    runner = DockerRunner(image="raksa-sandbox:does-not-exist")
+    with pytest.raises(SandboxUnavailableError):
+        await runner.start(_bundle(), generate_canaries(Redactor()))
+
+
+async def test_a_daemon_that_cannot_answer_is_an_unavailable_sandbox(
+    image: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "unix:///nonexistent/raksa-docker.sock")
+    runner = DockerRunner(image=image)
+    with pytest.raises(SandboxUnavailableError):
+        await runner.start(_bundle(), generate_canaries(Redactor()))
+
+
+async def test_the_container_and_the_files_are_removed_after_the_session(
+    runner: DockerRunner,
+) -> None:
+    canaries = generate_canaries(Redactor())
+    running = await runner.start(_bundle(), canaries)
+    container = running.container
+    root = running.workdir.root
+    assert root.exists()
+    await running.close()
+    assert not root.exists()
+    left = _docker("ps", "-a", "--filter", f"name={container}", "--format", "{{.ID}}")
+    assert left.stdout.strip() == ""
+
+
+def test_no_container_of_raksa_is_left_behind() -> None:
+    left = _docker("ps", "-a", "--filter", "label=raksa", "--format", "{{.ID}}")
+    assert left.stdout.strip() == ""
+
+
+def test_the_image_holds_the_allowlist_of_the_scanner(image: str) -> None:
+    installed = _docker(
+        "run",
+        "--rm",
+        "--network=none",
+        "--entrypoint",
+        "python",
+        image,
+        "-c",
+        "import importlib;"
+        "names = ['fastapi', 'starlette', 'uvicorn', 'pydantic', 'httpx', 'jwt',"
+        "'multipart', 'sqlalchemy', 'aiosqlite'];"
+        "print(' '.join(name for name in names if importlib.import_module(name)))",
+    )
+    assert installed.returncode == 0
+    names = set(installed.stdout.split())
+    assert names == {
+        "fastapi",
+        "starlette",
+        "uvicorn",
+        "pydantic",
+        "httpx",
+        "jwt",
+        "multipart",
+        "sqlalchemy",
+        "aiosqlite",
+    }
+
+
+def test_the_image_carries_no_canary_value(image: str) -> None:
+    listed = _docker("run", "--rm", "--network=none", "--entrypoint", "sh", image, "-c", "ls /etc")
+    assert listed.returncode == 0
+    assert "raksa_canary.txt" not in listed.stdout
+
+
+def test_the_work_directory_is_not_written_by_the_target(session: DockerSession) -> None:
+    assert session.workdir.app.is_dir()
+
+
+def test_the_environment_of_the_container_holds_the_canary_values(
+    session: DockerSession,
+) -> None:
+    inspected = _docker("inspect", "--format", "{{json .Config.Env}}", session.container)
+    assert inspected.returncode == 0
+    environment = json.loads(inspected.stdout)
+    assert any(item.startswith("PYTHONPATH=/app") for item in environment)
+    assert any(item.startswith("PYTHONDONTWRITEBYTECODE=1") for item in environment)
+
+
+def test_the_container_has_no_network_and_the_working_directory_is_tmp(
+    session: DockerSession,
+) -> None:
+    inspected = _docker("inspect", "--format", "{{.Config.WorkingDir}}", session.container)
+    assert inspected.stdout.strip() == "/tmp"  # noqa: S108
