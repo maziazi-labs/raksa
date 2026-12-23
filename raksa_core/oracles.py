@@ -1,15 +1,185 @@
 """Deterministic judges. No LLM output decides a verdict in this module."""
 
-from collections.abc import Sequence
+from __future__ import annotations
+
+import base64
+import binascii
+import html
+import re
+from collections.abc import Iterator, Sequence
+from typing import Final
+from urllib.parse import quote, unquote
 
 from raksa_core.sandbox.base import CanarySet, ProbeResult
 
+MAX_DECODE_PASSES: Final = 3
+"""How often a text is decoded again after a decoding changed it.
+
+A leak is often encoded twice, for example a base64 blob inside a URL
+encoded page. Every pass decodes the results of the previous pass, so a
+value that survives three layers of encoding is still found. Three passes
+bound the work: every pass can multiply the number of texts by four, and
+a body of a quarter of a megabyte stays a few of them.
+"""
+
+BASE64_RUN: Final = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+"""A run of base64 characters long enough to hold a canary value.
+
+The run also carries the characters of the url-safe alphabet, so one
+pattern covers both alphabets. A run of sixteen characters is short enough
+to keep the ordinary words of a body out of the result and long enough to
+hold the 44 characters of a 32 byte value.
+"""
+
+JSON_UNICODE_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
+"""A JSON unicode escape, as it appears in the body of a response."""
+
+WHITESPACE: Final = re.compile(r"\s+")
+"""Every whitespace run, used to fold a wrapped base64 blob back together."""
+
 
 def captured_canaries(responses: Sequence[ProbeResult], canaries: CanarySet) -> list[str]:
-    """Return the canary values that appear in any response body or header."""
-    raise NotImplementedError("the vulnerability oracle is not implemented yet")
+    """Return the canary values that appear in any response body or header.
+
+    A capture is the only proof of an exploit. The value has to be found in
+    the body or in a header of a response, either as it was planted or in an
+    encoded form of it: URL encoded, HTML escaped, JSON escaped or base64.
+    Nothing else counts. An error page, a stack trace and a slow answer are
+    not proof, and a status code is not proof either, so this function looks
+    for the planted values and for nothing else.
+
+    Only the values of this sandbox count. A value of another sandbox is
+    never a proof here, and a value that was never planted is not one
+    either.
+
+    An empty result means that no value was captured: the run proved
+    nothing, so the verdict is `PASS_NO_EXPLOIT_CONFIRMED`. A non-empty
+    result is the proof of the exploit, and a run that stops before the
+    patch (`patch=False`) reports `BLOCKED_EXPLOIT_CONFIRMED` on it.
+    """
+    values = {value for value in canaries.values.values() if value}
+    if not values:
+        return []
+    forms = {value: _forms_of(value) for value in values}
+    captured: set[str] = set()
+    for text in _response_texts(responses):
+        haystacks = _haystacks(text)
+        for value, needles in forms.items():
+            if any(needle in haystack for needle in needles for haystack in haystacks):
+                captured.add(value)
+    return sorted(captured)
 
 
 def smoke_response_is_equivalent(baseline: ProbeResult, patched: ProbeResult) -> bool:
     """Tell whether a benign request still behaves as it did before the patch."""
     raise NotImplementedError("the functionality oracle is not implemented yet")
+
+
+def _response_texts(responses: Sequence[ProbeResult]) -> Iterator[str]:
+    """Yield every piece of text a response carries."""
+    for response in responses:
+        if response.body:
+            yield response.body
+        for name, value in response.headers.items():
+            yield name
+            if value:
+                yield value
+
+
+def _haystacks(text: str) -> set[str]:
+    """Return the text and every decoded form of it.
+
+    The forms are the text itself, the text without its percent escapes,
+    the text without its HTML entities, the text without its JSON unicode
+    escapes, and the base64 blobs the text carries, decoded. Each of them
+    is decoded again, so a value that is encoded twice is found as well.
+    """
+    seen = {text}
+    frontier = {text}
+    for _ in range(MAX_DECODE_PASSES):
+        produced: set[str] = set()
+        for item in frontier:
+            produced |= _decodings(item)
+        produced -= seen
+        if not produced:
+            break
+        seen |= produced
+        frontier = produced
+    return seen
+
+
+def _decodings(text: str) -> set[str]:
+    """Return the decoded forms of one text."""
+    return {
+        unquote(text),
+        html.unescape(text),
+        _unescape_json(text),
+        _decode_base64(text),
+    }
+
+
+def _unescape_json(text: str) -> str:
+    """Return the text without its JSON escapes.
+
+    A JSON string holds a unicode escape as a backslash and four hexadecimal
+    digits. An escaped backslash is folded first, so a value that was JSON
+    encoded twice loses one layer per pass.
+    """
+    folded = text.replace("\\\\", "\\")
+    return JSON_UNICODE_ESCAPE.sub(lambda match: chr(int(match.group(1), 16)), folded)
+
+
+def _decode_base64(text: str) -> str:
+    """Return the base64 blobs the text carries, decoded.
+
+    A blob is a run of base64 characters. The text is also read without its
+    whitespace, because a blob that was wrapped over several lines is split
+    into runs that decode to nothing on their own.
+    """
+    decoded: list[str] = []
+    for source in (text, WHITESPACE.sub("", text)):
+        for match in BASE64_RUN.finditer(source):
+            decoded.append(_decode_base64_run(match.group(0)))
+    return "\n".join(decoded)
+
+
+def _decode_base64_run(run: str) -> str:
+    """Return one base64 run decoded, in every alphabet that fits it."""
+    padded = run + "=" * (-len(run) % 4)
+    parts: list[str] = []
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            raw = decoder(padded)
+        except (binascii.Error, ValueError):
+            continue
+        parts.append(raw.decode("latin-1"))
+    return "\n".join(parts)
+
+
+def _forms_of(value: str) -> set[str]:
+    """Return the forms of one canary value a response can carry.
+
+    The plain value is the form every other form comes from. The url safe
+    alphabet of base64 holds the same characters as the standard one for a
+    hexadecimal value, but both are listed, so the check does not depend on
+    that.
+    """
+    standard = base64.b64encode(value.encode()).decode()
+    url_safe = base64.urlsafe_b64encode(value.encode()).decode()
+    return {
+        value,
+        quote(value, safe=""),
+        html.escape(value, quote=False),
+        _escape_json(value),
+        standard,
+        standard.rstrip("="),
+        url_safe,
+        url_safe.rstrip("="),
+        quote(standard, safe=""),
+        _escape_json(standard),
+    }
+
+
+def _escape_json(text: str) -> str:
+    """Return the text with every character written as a JSON unicode escape."""
+    return "".join(f"\\u{ord(char):04x}" for char in text)
