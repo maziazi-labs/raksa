@@ -26,6 +26,7 @@ DegradedReason = Literal[
 ]
 ScanStatus = Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"]
 VulnClass = Literal["idor", "sqli", "cmdi", "path_traversal"]
+TranscriptPhase = Literal["baseline", "exploit", "verify"]
 CanaryType = Literal["tenant_b", "sqlite_secret", "file_canary", "in_memory_marker"]
 PackageState = Literal["VERIFIED", "HALLUCINATED_404", "UNVERIFIED_OFFLINE", "SKIPPED_NON_PYPI"]
 StageName = Literal["recon", "attack", "remediation", "verification", "ledger"]
@@ -125,6 +126,22 @@ class AttackPlan(Contract):
     benign_smoke_requests: list[HttpRequestSpec] = Field(default_factory=list)
 
 
+class HttpTranscript(Contract):
+    """One HTTP exchange, as proof.
+
+    The headers and the body are the redacted ones: secrets and canaries must
+    never reach a transcript, a report or a dashboard. The producer is
+    responsible for redacting before it builds this model.
+    """
+
+    request: HttpRequestSpec
+    status: int = Field(ge=100, le=599)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str = ""
+    phase: TranscriptPhase
+    vuln_class: VulnClass | None = None
+
+
 # --- Stage 3: remediation ----------------------------------------------------
 
 
@@ -185,6 +202,9 @@ class ScanResponse(Contract):
     unified_diff: str | None = None
     oracle_result: DualOracleResult | None = None
     run_digest: str | None = None
+    transcripts: list[HttpTranscript] = Field(default_factory=list)
+    unresolved_sinks: list[SinkInfo] = Field(default_factory=list)
+    review_reason: str | None = None
 
     @model_validator(mode="after")
     def _degraded_fields_agree(self) -> Self:
@@ -198,5 +218,34 @@ class ScanResponse(Contract):
             raise ValueError(
                 "degraded_reason, verdict=ERROR_DEGRADED and "
                 "execution_mode=DEGRADED_STATIC_ONLY must be set together"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _verdict_carries_its_evidence(self) -> Self:
+        """A verdict only means something when the evidence behind it is present."""
+        reason = (self.review_reason or "").strip()
+        diff = (self.unified_diff or "").strip()
+        if self.verdict == "NEEDS_HUMAN_REVIEW" and not reason:
+            raise ValueError("verdict=NEEDS_HUMAN_REVIEW requires review_reason")
+        if self.verdict == "PATCHED_VERIFIED":
+            if not diff:
+                raise ValueError("verdict=PATCHED_VERIFIED requires unified_diff")
+            oracle = self.oracle_result
+            if oracle is None:
+                raise ValueError("verdict=PATCHED_VERIFIED requires oracle_result")
+            if not (
+                oracle.boot_ok
+                and oracle.exploit_blocked
+                and not oracle.canary_leaked
+                and oracle.smoke_tests_passed
+            ):
+                raise ValueError("verdict=PATCHED_VERIFIED requires every oracle check to pass")
+        if self.verdict == "PASS_NO_EXPLOIT_CONFIRMED" and self.unresolved_sinks and not reason:
+            # The pass only says that this run found nothing. Sinks nobody
+            # attacked stay open, so the pass must say why.
+            raise ValueError(
+                "a pass with unresolved_sinks requires review_reason: "
+                "PASS_NO_EXPLOIT_CONFIRMED only means that this run found nothing"
             )
         return self
