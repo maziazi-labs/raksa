@@ -1,0 +1,35 @@
+id: idor-invoice
+title: Invoice IDOR
+summary: Tenant A reads tenant B's invoice, including the canary in tenant B's note.
+vuln_class: idor
+expected_verdict: PATCHED_VERIFIED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /invoices/2
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      vuln_class: idor
+      target_canary_type: tenant_b
+  benign_smoke_requests:
+    - method: GET
+      path: /invoices/1
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+    - method: GET
+      path: /invoices/2
+      headers:
+        Authorization: Bearer fake-tenant-b-token
+smoke_requests:
+  - method: GET
+    path: /invoices/1
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+  - method: GET
+    path: /invoices/2
+    headers:
+      Authorization: Bearer fake-tenant-b-token
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token
