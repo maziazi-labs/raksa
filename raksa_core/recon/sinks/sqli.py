@@ -20,13 +20,15 @@ variable is read: a query that was built once stays a query, no matter how
 many constant pieces are added to it later.
 
 The known limits: an f-string without an interpolated value is reported even
-though it never changes, a `%` substitution of a constant is reported too, a
-query that a function call builds is not followed, and a variable that belongs
-to another function is never read. The sinks are recognised by the name of
-the call, so a `text()` or an `execute()` of the target that is not a database
-is reported as well. The lookup reads the bindings in the order of the lines,
-so a query that is bound in two branches is the one of the last branch, and a
-parameter of a function that hides a variable of the same name is not seen.
+though it never changes, a `%` substitution written inline is reported even
+when the value is a constant, a query that a function call builds is not
+followed, and a variable that belongs to another function is never read. A
+`%=` assignment is read like an addition, so a constant operand keeps the
+query a constant one. The sinks are recognised by the name of the call, so a
+`text()` or an `execute()` of the target that is not a database is reported as
+well. The lookup reads the bindings in the order of the lines, so a query that
+is bound in two branches is the one of the last branch, and a parameter of a
+function that hides a variable of the same name is not seen.
 """
 
 from __future__ import annotations
@@ -222,24 +224,25 @@ class _Resolver:
         for line, value, kind in bindings:
             own = self._read(name, result, value, line, seen, depth)
             if kind == _SUBSTITUTED:
-                # `query %= user_id` always substitutes a value into the query,
-                # but a binding after it can still overwrite the query.
-                result = _Kind.BUILT
+                # `query %= user_id` substitutes a value into the query; a
+                # constant operand keeps the query the constant it was.
+                result = self._grown(result, own, first)
             elif kind == _ADDED:
                 # `query += ...` builds on the value the name held before it.
-                if first:
-                    # Nothing was held before it, so the query is unknown.
-                    result = _Kind.UNKNOWN if own is _Kind.CONSTANT else _Kind.BUILT
-                else:
-                    result = (
-                        _Kind.CONSTANT
-                        if result is _Kind.CONSTANT and own is _Kind.CONSTANT
-                        else _Kind.BUILT
-                    )
+                result = self._grown(result, own, first)
             else:
                 result = own
             first = False
         return result
+
+    def _grown(self, result: _Kind, own: _Kind, first: bool) -> _Kind:
+        """Say what the query carries after a piece was added to it."""
+        if first:
+            # Nothing was held before it, so the query is unknown.
+            return _Kind.UNKNOWN if own is _Kind.CONSTANT else _Kind.BUILT
+        if result is _Kind.CONSTANT and own is _Kind.CONSTANT:
+            return _Kind.CONSTANT
+        return _Kind.BUILT
 
     def _read(
         self,

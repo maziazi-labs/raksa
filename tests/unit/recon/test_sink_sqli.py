@@ -184,6 +184,14 @@ def test_a_query_grown_by_a_substitution_and_an_addition_is_followed() -> None:
     assert sinks[0].line == 5
 
 
+def test_a_substitution_of_a_constant_is_reported() -> None:
+    """A `%` substitution written inline is reported, constant or not."""
+    sinks = _sinks(
+        'def handler(cursor):\n    cursor.execute("SELECT * FROM users WHERE id = %s" % "1")\n'
+    )
+    assert _calls(sinks) == ["cursor.execute('SELECT * FROM users WHERE id = %s' % '1')"]
+
+
 # --- the forms that are not sinks ---------------------------------------------
 
 
@@ -280,6 +288,17 @@ def test_a_query_overwritten_after_a_substitution_is_not_a_sink() -> None:
         '    query = "SELECT * FROM users WHERE id = %s"\n'
         "    query %= user_id\n"
         '    query = "SELECT * FROM users WHERE id = ?"\n'
+        "    cursor.execute(query)\n"
+    )
+    assert sinks == []
+
+
+def test_a_substitution_of_a_constant_is_not_a_sink() -> None:
+    """A constant that is substituted into a constant keeps it a constant."""
+    sinks = _sinks(
+        "def handler(cursor):\n"
+        '    query = "SELECT * FROM users WHERE id = %s"\n'
+        '    query %= "1"\n'
         "    cursor.execute(query)\n"
     )
     assert sinks == []
