@@ -560,9 +560,49 @@ def test_a_header_cannot_fake_a_response() -> None:
     assert "x: 1\\n\\nHTTP 200\\nforged\n" in render_markdown(scan)
 
 
+def test_a_request_line_cannot_fake_a_header() -> None:
+    request = HttpRequestSpec(method="GET\nX-A: 1", path="/a\nX-B: 2")
+    faked = ATTACK.model_copy(update={"request": request})
+    scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(update={"transcripts": [faked]})
+    assert "\nGET\\nX-A: 1 /a\\nX-B: 2\n" in render_markdown(scan)
+
+
+@pytest.mark.parametrize("text", ["`a", "a`", "`a`", "``", "a``b`"])
+def test_a_code_span_keeps_backticks_at_its_edges(text: str) -> None:
+    scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(update={"scan_id": text})
+    spans = [
+        child.content
+        for token in _parse(render_markdown(scan))
+        for child in token.children or []
+        if child.type == "code_inline"
+    ]
+    assert text in spans
+
+
+def test_a_comparison_that_did_not_run_is_not_reported_as_passed() -> None:
+    oracle = ORACLE.model_copy(update={"promoted_smoke_count": 0})
+    scan = SCANS["PATCHED_VERIFIED"].model_copy(update={"oracle_result": oracle})
+    markdown = render_markdown(scan)
+    assert "- Normal requests still work: not checked (0 compared)\n" in markdown
+    assert "- No normal request was compared, so the patch may break the app.\n" in markdown
+    assert "were compared by shape" not in markdown
+
+
 @pytest.mark.parametrize(
     ("char", "shown"),
-    [("\x00", "\\x00"), ("\x1b", "\\x1b"), ("\r", "\\r"), ("\u202e", "\\u202e")],
+    [
+        ("\x00", "\\x00"),
+        ("\x1b", "\\x1b"),
+        ("\r", "\\r"),
+        ("\u202e", "\\u202e"),
+        ("\u2028", "\\u2028"),
+        ("\u2029", "\\u2029"),
+        ("\u034f", "\\u034f"),
+        ("\u3164", "\\u3164"),
+        ("\ufe0f", "\\ufe0f"),
+        ("\U000e0041", "\\U000e0041"),
+        ("\U000e0100", "\\U000e0100"),
+    ],
 )
 def test_invisible_characters_are_made_visible(char: str, shown: str) -> None:
     scan = SCANS["PATCHED_VERIFIED"].model_copy(

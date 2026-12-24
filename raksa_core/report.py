@@ -66,6 +66,10 @@ _SHARED_LIMITS: Final = (
     "- The sandbox is not production. Behaviour that needs a real network, database or service\n"
     "  was not observed.",
 )
+_COMPARED: Final = (
+    "- The normal requests were compared by shape. A wrong value in a correct shape can pass."
+)
+_NOT_COMPARED: Final = "- No normal request was compared, so the patch may break the app."
 _LIMITS: Final[Mapping[Verdict, tuple[str, ...]]] = {
     "PASS_NO_EXPLOIT_CONFIRMED": (
         "- It does not prove that the app is safe. It only says that this run found nothing.",
@@ -76,13 +80,19 @@ _LIMITS: Final[Mapping[Verdict, tuple[str, ...]]] = {
     "PATCHED_VERIFIED": (
         "- It does not prove that the patch is the best fix, or that it stops every variant of the"
         "\n  attack.",
-        "- The normal requests were compared by shape. A wrong value in a correct shape can pass.",
     ),
     "NEEDS_HUMAN_REVIEW": (
         "- It does not prove that the change is safe, and it does not prove that a patch works.",
     ),
     "ERROR_DEGRADED": _NOTHING_PROVEN,
 }
+
+# Characters that Unicode calls "default ignorable": a font draws nothing for them, but
+# their category is a letter, a mark or none. Python accepts many of them in a name.
+_INVISIBLE: Final = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    "\U000e0000-\U000e0fff]"
+)
 
 _PHASE: Final[Mapping[TranscriptPhase, str]] = {
     "baseline": "Baseline request",
@@ -167,6 +177,9 @@ def _limits(scan: ScanResponse) -> list[str]:
     if not _is_decided(scan):
         return list(_NOTHING_PROVEN)
     limits = list(_LIMITS[scan.verdict]) if scan.verdict else []
+    if scan.verdict == "PATCHED_VERIFIED":
+        compared = scan.oracle_result is not None and scan.oracle_result.promoted_smoke_count > 0
+        limits.append(_COMPARED if compared else _NOT_COMPARED)
     if scan.unresolved_sinks:
         limits.append("- The unresolved sinks below were not settled by this run.")
     return [*limits, *_SHARED_LIMITS]
@@ -220,13 +233,14 @@ def _oracle(scan: ScanResponse) -> list[str]:
     oracle = scan.oracle_result
     if oracle is None:
         return []
+    # With nothing to compare, the flag says nothing about the app.
+    smoke = _yes(oracle.smoke_tests_passed) if oracle.promoted_smoke_count else "not checked"
     lines = [
         f"- App started: {_yes(oracle.boot_ok)}",
         f"- Health status: {oracle.health_status}",
         f"- Exploit blocked: {_yes(oracle.exploit_blocked)}",
         f"- Planted secret leaked: {_yes(oracle.canary_leaked)}",
-        f"- Normal requests still work: {_yes(oracle.smoke_tests_passed)} "
-        f"({oracle.promoted_smoke_count} compared)",
+        f"- Normal requests still work: {smoke} ({oracle.promoted_smoke_count} compared)",
     ]
     if oracle.failure_reason is not None:
         lines.append(f"- Failure reason: {_prose(oracle.failure_reason)}")
@@ -321,16 +335,19 @@ def _one_line(text: str) -> str:
 
 
 def _visible(text: str) -> str:
-    """Show control, format and separator characters, except a newline and a tab.
+    """Show the characters that a screen hides, except a newline and a tab.
 
-    They can hide or reorder text on the screen, so a reviewer would approve
-    something else than what is there.
+    Control, format, separator and default-ignorable characters can hide or
+    reorder text, so a reviewer would approve something else than what is there.
     """
-    return "".join(
-        _escape(char)
-        if char not in "\n\t" and unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"}
-        else char
-        for char in text
+    return "".join(_escape(char) if _is_hidden(char) else char for char in text)
+
+
+def _is_hidden(char: str) -> bool:
+    if char in "\n\t":
+        return False
+    return (
+        unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} or _INVISIBLE.match(char) is not None
     )
 
 
@@ -338,4 +355,6 @@ def _escape(char: str) -> str:
     if char == "\r":
         return "\\r"
     code = ord(char)
-    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
