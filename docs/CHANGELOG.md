@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/maziazi-labs/raksa/compare/v0.2.0...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* **fixtures:** add six benign fixtures that look suspicious ([#138](https://github.com/maziazi-labs/raksa/issues/138)) ([0c89978](https://github.com/maziazi-labs/raksa/commit/0c8997868604e94cc6a154ef6c59e85fc1070ed6))
+* **fixtures:** add two command injection fixtures ([#132](https://github.com/maziazi-labs/raksa/issues/132)) ([ece71c2](https://github.com/maziazi-labs/raksa/commit/ece71c28da7d6606b6178fe03cb349b5e351b130))
+* **fixtures:** add two cross-tenant IDOR fixtures ([#128](https://github.com/maziazi-labs/raksa/issues/128)) ([c2107d4](https://github.com/maziazi-labs/raksa/commit/c2107d48fd4e53cdd164721ac99adb61145fa96c))
+* **fixtures:** add two path traversal fixtures ([#129](https://github.com/maziazi-labs/raksa/issues/129)) ([ae9007d](https://github.com/maziazi-labs/raksa/commit/ae9007d85d205dfa545f2973393c629b0dd3c9d4))
+* **fixtures:** add two sql injection fixtures ([#130](https://github.com/maziazi-labs/raksa/issues/130)) ([45c5f05](https://github.com/maziazi-labs/raksa/commit/45c5f059d53d569e98f8d5b85616bb99dac0750c))
+* **fixtures:** define the fixture format and its loader ([#111](https://github.com/maziazi-labs/raksa/issues/111)) ([7a4e243](https://github.com/maziazi-labs/raksa/commit/7a4e2433f7035bb966e856e97bfebe36f0b1ebe4))
+* **sandbox:** boot any fastapi app behind a health route ([#114](https://github.com/maziazi-labs/raksa/issues/114)) ([175a8d0](https://github.com/maziazi-labs/raksa/commit/175a8d059af0be4a9d4efe9cbe74313f39b74e4d))
+* **sandbox:** generate and rotate canary values ([#108](https://github.com/maziazi-labs/raksa/issues/108)) ([83c9a49](https://github.com/maziazi-labs/raksa/commit/83c9a49c00d74079c8fa3704c09ffde0a971539e))
+* **sandbox:** run targets in a hardened docker container ([#133](https://github.com/maziazi-labs/raksa/issues/133)) ([7d1dfa6](https://github.com/maziazi-labs/raksa/commit/7d1dfa64c83d8e822bc2bf9919851666856b505a))
+* **sandbox:** send requests from inside the sandbox ([5347521](https://github.com/maziazi-labs/raksa/commit/53475211f4af4924cac40eb60e8a26674cbf3a54))
+* **sandbox:** send requests from inside the sandbox ([#115](https://github.com/maziazi-labs/raksa/issues/115)) ([5347521](https://github.com/maziazi-labs/raksa/commit/53475211f4af4924cac40eb60e8a26674cbf3a54))
+
 ## [0.2.0](https://github.com/maziazi-labs/raksa/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 
