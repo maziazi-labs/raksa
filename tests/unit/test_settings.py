@@ -139,8 +139,12 @@ def test_the_public_demo_refuses_docker_and_never_shows_a_key() -> None:
             sandbox_preference="docker",
         )
 
-    assert "RAKSA_PUBLIC_DEMO" in str(caught.value)
-    assert A_KEY not in str(caught.value)
+    message = str(caught.value)
+    assert "RAKSA_PUBLIC_DEMO" in message
+    assert A_KEY not in message
+    # pydantic shortens the input, so a leak would show only the start of a key.
+    assert A_KEY[:4] not in message
+    assert "input_value" not in message
 
 
 @pytest.mark.parametrize("preference", ["auto", "daytona"])
