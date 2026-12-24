@@ -55,6 +55,11 @@ def test_degraded_run_cannot_look_like_a_live_one(fields: dict[str, str]) -> Non
         ScanResponse.model_validate({"scan_id": "s1", "status": "COMPLETED", **fields})
 
 
+def test_a_scan_can_name_the_daytona_sandbox() -> None:
+    scan = ScanResponse(scan_id="s1", status="RUNNING", execution_mode="LIVE_DAYTONA_SANDBOX")
+    assert ScanResponse.model_validate_json(scan.model_dump_json()) == scan
+
+
 def test_canary_values_stay_out_of_repr() -> None:
     assert "hunter2" not in repr(CanarySet(values={"tenant_b": "hunter2"}))
 
