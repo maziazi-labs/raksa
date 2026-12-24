@@ -75,10 +75,103 @@ jobs:
         npm test
         npm run build
 
+  # The sandbox suite needs a Docker daemon, which the container of
+  # `ci-universal` does not have, so it runs directly on the runner.
+  sandbox:
+    name: sandbox
+    concurrency:
+      group: sandbox-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the sandbox image
+        uses: docker/build-push-action@v7
+        with:
+          context: raksa_core/sandbox
+          file: raksa_core/sandbox/docker.Dockerfile
+          tags: raksa-sandbox:local
+          load: true
+          push: false
+          cache-from: type=gha,scope=raksa-sandbox
+          cache-to: type=gha,mode=max,scope=raksa-sandbox
+
+      - name: Run the sandbox suite
+        run: uv run --no-sync pytest tests/sandbox > "$RUNNER_TEMP/sandbox.log" 2>&1
+
+      - name: Collect sandbox diagnostics
+        if: failure()
+        run: |
+          {
+            echo "=== docker ps -a --filter label=raksa ==="
+            docker ps -a --filter label=raksa || true
+            for container in $(docker ps -aq --filter label=raksa); do
+              echo "=== docker logs $container ==="
+              docker logs "$container" 2>&1 || true
+            done
+          } >> "$RUNNER_TEMP/sandbox.log" 2>&1
+
+      - name: Redact the sandbox log
+        if: always()
+        run: |
+          if [ ! -s "$RUNNER_TEMP/sandbox.log" ]; then
+            echo "the sandbox suite produced no output" > "$RUNNER_TEMP/sandbox.redacted.log"
+            exit 0
+          fi
+          uv run --no-sync python - "$RUNNER_TEMP/sandbox.log" "$RUNNER_TEMP/sandbox.redacted.log" <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          from raksa_core.redaction import Redactor
+
+          text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+          redactor = Redactor()
+          # Canary values are generated at run time, so they are collected from
+          # the log itself before anything is stored or sent.
+          for value in re.findall(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", text):
+              redactor.add_canary(value)
+          for name, value in os.environ.items():
+              if value and len(value) >= 8 and re.search(r"(KEY|PASSWORD|SECRET|TOKEN)", name):
+                  redactor.add_secret(value)
+          Path(sys.argv[2]).write_text(redactor.redact(text), encoding="utf-8")
+          PY
+
+      - name: Show the sandbox log
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/sandbox.redacted.log" ]; then
+            cat "$RUNNER_TEMP/sandbox.redacted.log"
+          fi
+
+      - name: Upload the sandbox log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-logs
+          path: ${{ runner.temp }}/sandbox.redacted.log
+          if-no-files-found: error
+          retention-days: 7
+
   ci-gate:
     name: ci gate
     if: always()
-    needs: [secrets, hygiene, python, web]
+    needs: [secrets, hygiene, python, web, sandbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
