@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import html
 import re
 from collections.abc import Iterator, Sequence
@@ -31,8 +30,21 @@ to keep the ordinary words of a body out of the result and long enough to
 hold the 44 characters of a 32 byte value.
 """
 
-JSON_UNICODE_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
-"""A JSON unicode escape, as it appears in the body of a response."""
+ENDLESS_HTML_ENTITY: Final = re.compile(r"&#[0-9]{1000,};?")
+"""A numeric HTML entity that names no character.
+
+Python raises on a number of more than 4300 digits, so a target could stop
+the oracle with one entity.
+"""
+
+JSON_ESCAPE: Final = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([/bfnrt]))")
+"""A JSON unicode escape or short escape, as it appears in the body of a response."""
+
+JSON_SHORT_ESCAPES: Final = {"/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+"""The character behind each short escape of JSON."""
+
+URL_SAFE_TO_STANDARD: Final = str.maketrans("-_", "+/")
+"""Folds the url-safe alphabet of base64 into the standard one."""
 
 WHITESPACE: Final = re.compile(r"\s+")
 """Every whitespace run, used to fold a wrapped base64 blob back together."""
@@ -93,7 +105,7 @@ def _haystacks(text: str, decoded_runs: dict[str, str]) -> set[str]:
     """Return the text and every decoded form of it.
 
     The forms are the text itself, the text without its percent escapes,
-    the text without its HTML entities, the text without its JSON unicode
+    the text without its HTML entities, the text without its JSON
     escapes, and the base64 blobs the text carries, decoded. Each of them
     is decoded again, so a value that is encoded twice is found as well.
     """
@@ -115,7 +127,7 @@ def _decodings(text: str, decoded_runs: dict[str, str]) -> set[str]:
     """Return the decoded forms of one text."""
     return {
         unquote(text),
-        html.unescape(text),
+        html.unescape(ENDLESS_HTML_ENTITY.sub("\ufffd", text)),
         _unescape_json(text),
         _decode_base64(text, decoded_runs),
     }
@@ -124,12 +136,20 @@ def _decodings(text: str, decoded_runs: dict[str, str]) -> set[str]:
 def _unescape_json(text: str) -> str:
     """Return the text without its JSON escapes.
 
-    A JSON string holds a unicode escape as a backslash and four hexadecimal
-    digits. An escaped backslash is folded first, so a value that was JSON
-    encoded twice loses one layer per pass.
+    The short escapes count as well: a wrapped base64 blob inside a JSON
+    string holds its line breaks as a backslash and a letter, and those split
+    the blob. An escaped backslash is folded first, so a value that was JSON
+    encoded twice is read as well.
     """
     folded = text.replace("\\\\", "\\")
-    return JSON_UNICODE_ESCAPE.sub(lambda match: chr(int(match.group(1), 16)), folded)
+    return JSON_ESCAPE.sub(_json_character, folded)
+
+
+def _json_character(match: re.Match[str]) -> str:
+    """Return the character behind one JSON escape."""
+    if match[1]:
+        return chr(int(match[1], 16))
+    return JSON_SHORT_ESCAPES[match[2]]
 
 
 def _decode_base64(text: str, decoded_runs: dict[str, str]) -> str:
@@ -147,13 +167,17 @@ def _decode_base64(text: str, decoded_runs: dict[str, str]) -> str:
 
 
 def _decode_base64_run(run: str, decoded_runs: dict[str, str]) -> str:
-    """Return one base64 run decoded, in every alphabet and offset that fits it.
+    """Return one base64 run decoded, at every offset that fits it.
 
     A run does not start at the start of the blob. A path, an identifier or
     a word in front of the blob belongs to the run as well, because those
     characters are part of the base64 alphabet. The blob itself is aligned
     to a multiple of four characters, so every offset of the run is tried:
     the offset that lines up with the blob is the one that decodes it.
+
+    A run does not end at the end of the blob either. A single character left
+    over after the last group of four holds no whole byte and makes the decoder
+    reject the entire run, so it is dropped.
 
     The result is kept in `decoded_runs`: the same run is met again in the
     next decoding pass, because a decoded blob holds the run it came from.
@@ -163,18 +187,13 @@ def _decode_base64_run(run: str, decoded_runs: dict[str, str]) -> str:
     cached = decoded_runs.get(run)
     if cached is not None:
         return cached
+    characters = run.rstrip("=").translate(URL_SAFE_TO_STANDARD)
     parts: set[str] = set()
     for offset in range(4):
-        piece = run[offset:]
-        if not piece:
-            continue
-        padded = piece + "=" * (-len(piece) % 4)
-        for decoder in (base64.urlsafe_b64decode, base64.b64decode):
-            try:
-                raw = decoder(padded)
-            except (binascii.Error, ValueError):
-                continue
-            parts.add(raw.decode("latin-1"))
+        piece = characters[offset:]
+        if len(piece) % 4 == 1:
+            piece = piece[:-1]
+        parts.add(base64.b64decode(piece + "=" * (-len(piece) % 4)).decode("latin-1"))
     decoded = "\n".join(sorted(parts))
     decoded_runs[run] = decoded
     return decoded
