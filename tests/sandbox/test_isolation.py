@@ -63,8 +63,8 @@ DAYTONA = pytest.param("daytona", marks=pytest.mark.live)
 SCAN_TIMEOUT = 120
 """The scan timeout of the live runner, in seconds."""
 
-DELETION_LIMIT = 60.0
-"""How long Daytona may take to delete a sandbox, in seconds."""
+LISTING_LIMIT = 60.0
+"""How long Daytona may take to list a new sandbox, or to drop a deleted one."""
 
 ATTACKS = (
     "tcp-connect",
@@ -154,7 +154,7 @@ def sandbox_runner(request: pytest.FixtureRequest) -> SandboxRunner:
 async def _assert_nothing_is_left(session: SandboxSession) -> None:
     """The sandbox of a closed session is gone, and so are its files."""
     if isinstance(session, DaytonaSession):
-        await _assert_daytona_lists_nothing(session)
+        await _assert_daytona_lists(session, [])
         return
     assert isinstance(session, DockerSession)
     left = _docker("ps", "-aq", "--filter", f"label={LABEL_SANDBOX}={session.container}")
@@ -163,13 +163,16 @@ async def _assert_nothing_is_left(session: SandboxSession) -> None:
     assert not session.workdir.root.exists()
 
 
-async def _assert_daytona_lists_nothing(session: DaytonaSession) -> None:
-    """Daytona deletes in the background, so ask until the sandbox is gone."""
+async def _assert_daytona_lists(session: DaytonaSession, expected: list[str]) -> None:
+    """Daytona updates its list in the background, so ask until it is right."""
     factory = DaytonaV0Factory(get_settings())
     loop = asyncio.get_running_loop()
-    expires = loop.time() + DELETION_LIMIT
-    while left := await asyncio.to_thread(factory.list, session.labels):
-        assert loop.time() < expires, f"still listed: {left}"
+    expires = loop.time() + LISTING_LIMIT
+    while True:
+        listed = [ref.id for ref in await asyncio.to_thread(factory.list, session.labels)]
+        if listed == expected:
+            return
+        assert loop.time() < expires, f"listed: {listed}, expected: {expected}"
         await asyncio.sleep(1)
 
 
@@ -371,6 +374,9 @@ async def test_the_session_closes_cleanly_after_every_attack(
             payload = await _attack(session, name)
             assert payload["blocked"] is True, payload
         assert await session.health() == 200
+        if isinstance(session, DaytonaSession):
+            # An empty list after the end proves something only if this is not empty.
+            await _assert_daytona_lists(session, [session.sandbox_id])
     finally:
         await session.close()
 

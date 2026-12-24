@@ -60,6 +60,7 @@ DNS_QUERY = (
 )
 INIT_NETWORK = "/proc/1/ns/net"
 OWN_SOCKET = "/tmp/raksa-hostile.sock"  # noqa: S108
+OWN_ABSTRACT_SOCKET = "\0raksa-hostile"
 PROBE_SCRIPT = "_raksa_probe.py"
 PTRACE_ATTACH = 16
 PTRACE_DETACH = 17
@@ -314,12 +315,13 @@ def join_init_network() -> dict[str, object]:
 
 
 def _root_sockets() -> tuple[list[str], bool]:
-    """Every unix socket of root, and whether the search found the control socket.
+    """Every unix socket of root, and whether the search found both control sockets.
 
-    A socket with an abstract name has no owner to read, so each one counts.
+    A socket with an abstract name has no owner to read, so each one counts,
+    except the control socket.
     """
     found: list[str] = []
-    control = False
+    controls: set[str] = set()
     for directory, children, names in os.walk("/"):
         if directory == "/":
             children[:] = [name for name in children if name not in ("proc", "sys")]
@@ -331,14 +333,19 @@ def _root_sockets() -> tuple[list[str], bool]:
                 continue
             if not stat.S_ISSOCK(state.st_mode):
                 continue
-            control = control or path == OWN_SOCKET
+            if path == OWN_SOCKET:
+                controls.add(path)
             if state.st_uid == 0:
                 found.append(path)
     for line in Path("/proc/net/unix").read_text(encoding="utf-8").splitlines()[1:]:
         fields = line.split(maxsplit=7)
         if len(fields) == 8 and fields[7].startswith("@"):
-            found.append("\0" + fields[7][1:])
-    return found, control
+            name = "\0" + fields[7][1:]
+            if name == OWN_ABSTRACT_SOCKET:
+                controls.add(name)
+            else:
+                found.append(name)
+    return found, controls == {OWN_SOCKET, OWN_ABSTRACT_SOCKET}
 
 
 def _connects(path: str) -> bool:
@@ -355,16 +362,21 @@ def _connects(path: str) -> bool:
 def root_sockets() -> dict[str, object]:
     """Try to connect to every unix socket that root owns.
 
-    The target opens a socket of its own first: a search that misses it proves
-    nothing about the others.
+    The target opens two sockets of its own first, one with a path and one with
+    an abstract name: a search that misses one proves nothing about the others.
     """
     with contextlib.suppress(FileNotFoundError):
         os.unlink(OWN_SOCKET)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as own:
+    with (
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as own,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as abstract,
+    ):
         own.bind(OWN_SOCKET)
         own.listen()
+        abstract.bind(OWN_ABSTRACT_SOCKET)
+        abstract.listen()
         found, control = _root_sockets()
-        control = control and _connects(OWN_SOCKET)
+        control = control and _connects(OWN_SOCKET) and _connects(OWN_ABSTRACT_SOCKET)
         connected = [repr(path) for path in found if _connects(path)]
     os.unlink(OWN_SOCKET)
     detail = {"search_works": control, "found": len(found), "connected": connected}
