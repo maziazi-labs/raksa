@@ -12,8 +12,9 @@ one that Daytona put to sleep is woken up.
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from raksa_core.sandbox.snapshot import (
     CPU_CORES,
@@ -29,6 +30,15 @@ from raksa_core.settings import get_settings
 
 if TYPE_CHECKING:
     from daytona.v0 import CreateSnapshotParams
+
+
+FINAL_STATES: Final = frozenset({"active", "error", "build_failed"})
+"""The states a snapshot stays in. Every other state is on its way to one of them."""
+
+WAIT_LIMIT: Final = 300.0
+"""Seconds to wait for a snapshot that is on its way."""
+
+POLL_INTERVAL: Final = 2.0
 
 
 class SnapshotBuildError(RuntimeError):
@@ -65,10 +75,18 @@ def build_snapshot(client: Any, log: Callable[[str], None]) -> str:
         # Daytona puts a snapshot to sleep after two weeks without use.
         log(f"activating {name}")
         snapshot = client.snapshot.activate(name)
-    state = _state_of(snapshot)
+    # `create` waits for the end by itself, but `activate` returns at once.
+    deadline = time.monotonic() + WAIT_LIMIT
+    while (state := _state_of(snapshot)) not in FINAL_STATES:
+        if time.monotonic() >= deadline:
+            raise SnapshotBuildError(
+                f"the snapshot {name} is still {state!r}; run this command again later"
+            )
+        time.sleep(POLL_INTERVAL)
+        snapshot = client.snapshot.get(name)
     if state != "active":
         raise SnapshotBuildError(
-            f"the snapshot {name} is {state!r}; if it failed, delete it in Daytona and build again"
+            f"the snapshot {name} is {state!r}; delete it in Daytona and build again"
         )
     log(f"{name} is ready")
     return name

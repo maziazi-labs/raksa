@@ -188,16 +188,24 @@ def test_a_change_to_the_recipe_gives_a_new_name(
 class FakeSnapshots:
     """The snapshot service of the SDK, without a network."""
 
-    def __init__(self, state: str | None, built_state: str = "active") -> None:
+    def __init__(
+        self, state: str | None, built_state: str = "active", later: tuple[str, ...] = ()
+    ) -> None:
         self.state = state
+        self.later = list(later)
         self.built_state = built_state
+        self.reads = 0
         self.created: list[Any] = []
         self.activated: list[str] = []
 
     def get(self, name: str) -> SimpleNamespace:
         if self.state is None:
             raise DaytonaNotFoundError(f"{name} not found")
-        return SimpleNamespace(state=self.state)
+        answer = SimpleNamespace(state=self.state)
+        if self.reads and self.later:
+            answer.state = self.state = self.later.pop(0)
+        self.reads += 1
+        return answer
 
     def create(self, params: Any, *, on_logs: Any) -> SimpleNamespace:
         self.created.append(params)
@@ -205,6 +213,8 @@ class FakeSnapshots:
 
     def activate(self, name: str) -> SimpleNamespace:
         self.activated.append(name)
+        if self.later:
+            self.state = self.built_state
         return SimpleNamespace(state=self.built_state)
 
 
@@ -247,6 +257,34 @@ def test_a_snapshot_that_sleeps_is_activated_and_not_built_again() -> None:
     assert build_snapshot(_client(snapshots), lambda _: None) == snapshot_name()
     assert snapshots.activated == [snapshot_name()]
     assert snapshots.created == []
+
+
+@pytest.mark.parametrize("state", ["inactive", "building"])
+def test_the_build_waits_for_a_snapshot_that_is_on_its_way(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    monkeypatch.setattr(daytona_template, "POLL_INTERVAL", 0)
+    snapshots = FakeSnapshots(state, "pending", later=("pulling", "active"))
+
+    assert build_snapshot(_client(snapshots), lambda _: None) == snapshot_name()
+    assert snapshots.later == []
+    assert snapshots.created == []
+
+
+def test_a_snapshot_that_fails_on_its_way_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daytona_template, "POLL_INTERVAL", 0)
+    snapshots = FakeSnapshots("inactive", "pending", later=("error",))
+
+    with pytest.raises(SnapshotBuildError, match="delete it"):
+        build_snapshot(_client(snapshots), lambda _: None)
+
+
+def test_the_wait_ends_and_does_not_advise_to_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daytona_template, "WAIT_LIMIT", 0)
+
+    with pytest.raises(SnapshotBuildError, match="run this command again") as caught:
+        build_snapshot(_client(FakeSnapshots("inactive", "pending")), lambda _: None)
+    assert "delete" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
