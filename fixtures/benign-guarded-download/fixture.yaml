@@ -1,0 +1,35 @@
+id: benign-guarded-download
+title: Guarded FileResponse download
+summary: A joined file name is resolved and checked against the download root, so traversal to the canary file is refused.
+vuln_class: null
+expected_verdict: PASS_NO_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /download
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      query:
+        name: "../../etc/raksa_canary.txt"
+      vuln_class: path_traversal
+      target_canary_type: file_canary
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /download
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+    query:
+      name: notes.txt
+  - method: GET
+    path: /download
+    headers:
+      Authorization: Bearer fake-tenant-b-token
+    query:
+      name: guide.txt
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token

@@ -1,0 +1,18 @@
+# The packages the sandbox images provide.
+#
+# This is the one dependency list shared by the E2B template
+# (raksa_core/sandbox/e2b.Dockerfile) and the Docker sandbox image. The
+# package names must equal SANDBOX_MODULES in raksa_core/recon/imports.py;
+# tests/unit/sandbox/test_e2b_template.py compares them.
+#
+# Versions come from uv.lock. uv.lock has no sqlalchemy entry (the host
+# project does not depend on it), so sqlalchemy is pinned here directly.
+aiosqlite==0.22.1
+fastapi==0.168.4
+httpx==0.29.0
+pydantic==2.14.4
+pyjwt==2.15.1
+python-multipart==0.0.37
+sqlalchemy==2.1.10
+starlette==1.11.2
+uvicorn==0.58.0

@@ -1,0 +1,39 @@
+# The E2B sandbox template for Raksa.
+#
+# It holds Python 3.12, the allowlisted packages and the boot and probe
+# scripts. It holds no secret value and no target: the runner uploads the
+# target and plants the per-sandbox values when it starts a sandbox.
+#
+# Build it from the repository root:
+#
+#   e2b template create raksa-sandbox \
+#     --path raksa_core/sandbox \
+#     --dockerfile e2b.Dockerfile
+#
+# The dependency list is raksa_core/sandbox/requirements.txt, the same list the
+# Docker sandbox image installs.
+
+# Pinned by digest: the tag alone can move.
+FROM python:3.12-slim-bookworm@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN groupadd --gid 1000 raksa \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin raksa
+
+COPY requirements.txt /opt/raksa/requirements.txt
+RUN python -m pip install --no-cache-dir --requirement /opt/raksa/requirements.txt
+
+COPY _raksa_boot.py /opt/raksa/_raksa_boot.py
+COPY _raksa_probe.py /opt/raksa/_raksa_probe.py
+
+# The sandbox user can read the scripts but cannot change them.
+RUN chmod 0755 /opt/raksa \
+    && chmod 0644 /opt/raksa/requirements.txt /opt/raksa/_raksa_boot.py /opt/raksa/_raksa_probe.py
+
+WORKDIR /home/raksa
+
+USER 1000:1000

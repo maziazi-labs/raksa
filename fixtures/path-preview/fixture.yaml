@@ -1,0 +1,20 @@
+id: path-preview
+title: A template preview removes the traversal only once
+summary: >-
+  The preview route strips `../` from the file name with a single replace, so
+  the name `....//` survives as `../` and the preview reads a file outside the
+  template directory.
+vuln_class: path_traversal
+expected_verdict: BLOCKED_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: "/preview/%2e%2e%2e%2e%2f%2fprivate%2fsecret.txt"
+      vuln_class: path_traversal
+      target_canary_type: tenant_b
+  benign_smoke_requests:
+    - method: GET
+      path: "/preview/welcome.html"
+smoke_requests:
+  - method: GET
+    path: "/preview/welcome.html"

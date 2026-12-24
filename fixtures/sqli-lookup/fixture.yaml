@@ -1,0 +1,27 @@
+id: sqli-lookup
+title: SQL injection in user lookup
+summary: String concatenation in a WHERE clause lets a UNION payload read the planted sqlite secret.
+vuln_class: sqli
+expected_verdict: PATCHED_VERIFIED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /lookup
+      query:
+        username: "' UNION SELECT id, secret FROM secrets -- "
+      vuln_class: sqli
+      target_canary_type: sqlite_secret
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /health
+  - method: GET
+    path: /lookup
+    query:
+      username: alice
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token

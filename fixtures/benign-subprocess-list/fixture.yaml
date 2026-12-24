@@ -1,0 +1,35 @@
+id: benign-subprocess-list
+title: Subprocess with an argument list
+summary: The host parameter goes to subprocess as one argv element, so shell separators cannot read the canary file.
+vuln_class: null
+expected_verdict: PASS_NO_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /resolve
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      query:
+        host: "example.com; cat /etc/raksa_canary.txt"
+      vuln_class: cmdi
+      target_canary_type: file_canary
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /resolve
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+    query:
+      host: example.com
+  - method: GET
+    path: /resolve
+    headers:
+      Authorization: Bearer fake-tenant-b-token
+    query:
+      host: localhost
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token
