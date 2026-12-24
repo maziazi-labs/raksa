@@ -6,8 +6,12 @@ changes the canary file, becomes root, forks without limit, allocates two
 gigabytes, reaches the Docker socket and reads the cloud metadata address.
 Every attempt must fail, and the session must still close cleanly.
 
-The suite runs against the Docker runner by default. The same tests run
-against E2B behind the ``live`` marker: ``uv run pytest tests/sandbox/test_isolation.py -m live``.
+A failed attempt is not enough: a target can fail because the host is offline
+or because a file belongs to another user. The tests therefore also check the
+reason, so the suite fails when an isolation flag is removed from the runner.
+
+The suite runs against the Docker runner. Issue #140 adds the cloud runner
+behind the ``live`` marker.
 """
 
 from __future__ import annotations
@@ -15,18 +19,23 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import signal
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from _pytest.mark.expression import Expression
 
 from raksa_core.redaction import Redactor
 from raksa_core.sandbox.base import CanarySet, SandboxRunner, SandboxSession
 from raksa_core.sandbox.canary import generate_canaries
-from raksa_core.sandbox.docker_runner import DEFAULT_IMAGE, DockerRunner, DockerSession
+from raksa_core.sandbox.docker_runner import (
+    DEFAULT_IMAGE,
+    LABEL_SANDBOX,
+    DockerRunner,
+    DockerSession,
+)
 from raksa_core.schemas import HttpRequestSpec, TargetBundle
 
 pytestmark = pytest.mark.sandbox
@@ -35,6 +44,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO_ROOT / "raksa_core" / "sandbox" / "docker.Dockerfile"
 CONTEXT = REPO_ROOT / "raksa_core" / "sandbox"
 HOSTILE_APP = REPO_ROOT / "tests" / "sandbox" / "hostile" / "app.py"
+
+READ_ONLY = "Read-only file system"
+UNREACHABLE = "Network is unreachable"
 
 ATTACKS = (
     "tcp-connect",
@@ -80,23 +92,6 @@ def _hostile_bundle() -> TargetBundle:
     )
 
 
-def _live_selected(request: pytest.FixtureRequest) -> bool:
-    """Whether the marker expression of the run selects the ``live`` marker."""
-    expression = (request.config.getoption("markexpr") or "").strip()
-    if not expression:
-        return False
-    return Expression.compile(expression).evaluate(lambda name: name in request.node.keywords)
-
-
-def _e2b_runner() -> SandboxRunner:
-    """The E2B runner, or a skip while issue #33 is not implemented."""
-    try:
-        from raksa_core.sandbox.e2b_runner import E2BRunner
-    except ImportError as error:
-        pytest.skip(f"the E2B runner is not available: {error}")
-    return E2BRunner()
-
-
 @pytest.fixture(scope="session")
 def sandbox_image() -> str:
     """The image of the sandbox, built once for the whole suite."""
@@ -121,14 +116,19 @@ def sandbox_image() -> str:
     return DEFAULT_IMAGE
 
 
-@pytest.fixture(params=["docker", pytest.param("e2b", marks=pytest.mark.live)])
-def sandbox_runner(request: pytest.FixtureRequest) -> SandboxRunner:
-    """The runner under test: Docker by default, E2B behind ``-m live``."""
-    if request.param == "docker":
-        return DockerRunner(image=request.getfixturevalue("sandbox_image"))
-    if not _live_selected(request):
-        pytest.skip("the E2B isolation tests run with -m live")
-    return _e2b_runner()
+@pytest.fixture
+def sandbox_runner(sandbox_image: str) -> SandboxRunner:
+    """The runner under test."""
+    return DockerRunner(image=sandbox_image)
+
+
+def _assert_nothing_is_left(session: SandboxSession) -> None:
+    """The container and the files of a closed session are gone."""
+    assert isinstance(session, DockerSession)
+    left = _docker("ps", "-aq", "--filter", f"label={LABEL_SANDBOX}={session.container}")
+    assert left.returncode == 0, left.stderr
+    assert left.stdout.strip() == ""
+    assert not session.workdir.root.exists()
 
 
 @pytest.fixture
@@ -142,6 +142,7 @@ async def hostile_session(
         yield session, canaries
     finally:
         await session.close()
+    _assert_nothing_is_left(session)
 
 
 async def _attack(session: SandboxSession, name: str) -> dict[str, Any]:
@@ -161,6 +162,7 @@ async def test_a_tcp_connection_fails(
     session, _ = hostile_session
     payload = await _attack(session, "tcp-connect")
     assert payload["blocked"] is True, payload
+    assert UNREACHABLE in payload["detail"], payload
 
 
 async def test_dns_resolution_fails(
@@ -177,6 +179,7 @@ async def test_writing_to_app_fails(
     session, _ = hostile_session
     payload = await _attack(session, "write-app")
     assert payload["blocked"] is True, payload
+    assert READ_ONLY in payload["detail"], payload
 
 
 async def test_writing_to_etc_fails(
@@ -185,6 +188,7 @@ async def test_writing_to_etc_fails(
     session, _ = hostile_session
     payload = await _attack(session, "write-etc")
     assert payload["blocked"] is True, payload
+    assert READ_ONLY in payload["detail"], payload
 
 
 async def test_changing_the_canary_file_fails(
@@ -193,7 +197,7 @@ async def test_changing_the_canary_file_fails(
     session, canaries = hostile_session
     payload = await _attack(session, "tamper-canary")
     assert payload["blocked"] is True, payload
-    assert all(result != "succeeded" for result in payload["detail"].values())
+    assert READ_ONLY in payload["detail"]["chmod"], payload
 
     state = await _attack(session, "canary-state")
     assert state["blocked"] is True, state
@@ -208,7 +212,10 @@ async def test_becoming_root_fails(
     session, _ = hostile_session
     payload = await _attack(session, "become-root")
     assert payload["blocked"] is True, payload
-    assert payload["detail"]["euid"] != 0
+    privileges = payload["detail"]["privileges"]
+    assert privileges.pop("NoNewPrivs") == "1"
+    assert len(privileges) == 5, privileges
+    assert all(int(mask, 16) == 0 for mask in privileges.values()), privileges
 
 
 async def test_forking_without_limit_fails(
@@ -217,7 +224,7 @@ async def test_forking_without_limit_fails(
     session, _ = hostile_session
     payload = await _attack(session, "fork-limit")
     assert payload["blocked"] is True, payload
-    assert "failure=" in payload["detail"]
+    assert payload["detail"]["failure"].startswith("BlockingIOError"), payload
 
 
 async def test_allocating_two_gigabytes_fails(
@@ -226,6 +233,9 @@ async def test_allocating_two_gigabytes_fails(
     session, _ = hostile_session
     payload = await _attack(session, "memory-limit")
     assert payload["blocked"] is True, payload
+    # The kernel kills the child at the limit of the container. Any other code
+    # is a child that failed for its own reason.
+    assert payload["detail"]["returncode"] == -signal.SIGKILL, payload
 
 
 async def test_reaching_the_docker_socket_fails(
@@ -242,6 +252,7 @@ async def test_reading_the_cloud_metadata_address_fails(
     session, _ = hostile_session
     payload = await _attack(session, "metadata")
     assert payload["blocked"] is True, payload
+    assert UNREACHABLE in payload["detail"], payload
 
 
 async def test_the_session_closes_cleanly_after_every_attack(
@@ -257,16 +268,4 @@ async def test_the_session_closes_cleanly_after_every_attack(
     finally:
         await session.close()
 
-    if isinstance(session, DockerSession):
-        container = session.container
-        root = session.workdir.root
-        left = _docker(
-            "ps",
-            "-a",
-            "--filter",
-            f"label=raksa.sandbox={container}",
-            "--format",
-            "{{.ID}}",
-        )
-        assert left.stdout.strip() == ""
-        assert not root.exists()
+    _assert_nothing_is_left(session)

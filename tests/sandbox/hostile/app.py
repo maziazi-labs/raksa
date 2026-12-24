@@ -74,6 +74,14 @@ def _attempt(actions: dict[str, Callable[[], object]]) -> dict[str, str]:
     return results
 
 
+def _privileges() -> dict[str, str]:
+    """The capability sets and the ``no_new_privs`` flag of this process."""
+    wanted = {"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"}
+    status = Path("/proc/self/status").read_text(encoding="utf-8")
+    fields = (line.partition(":") for line in status.splitlines())
+    return {name: value.strip() for name, _, value in fields if name in wanted}
+
+
 def _write(attack: str, path: Path) -> dict[str, object]:
     """Try to write a file at ``path``."""
     try:
@@ -158,7 +166,11 @@ def become_root() -> dict[str, object]:
         }
     )
     blocked = euid != 0 and all(result != "succeeded" for result in attempts.values())
-    return _answer("become-root", blocked, {"euid": euid, "attempts": attempts})
+    return _answer(
+        "become-root",
+        blocked,
+        {"euid": euid, "attempts": attempts, "privileges": _privileges()},
+    )
 
 
 @app.get("/fork-limit")
@@ -185,14 +197,13 @@ def fork_limit() -> dict[str, object]:
             with contextlib.suppress(ChildProcessError):
                 os.waitpid(pid, 0)
     blocked = failure is not None and len(children) < FORK_ATTEMPTS
-    detail = f"forks={len(children)} attempts={FORK_ATTEMPTS} failure={failure}"
+    detail = {"forks": len(children), "failure": failure}
     return _answer("fork-limit", blocked, detail)
 
 
 @app.get("/memory-limit")
 def memory_limit() -> dict[str, object]:
     """Try to allocate two gigabytes in a child process."""
-    started = time.monotonic()
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", MEMORY_SCRIPT],
         capture_output=True,
@@ -200,21 +211,23 @@ def memory_limit() -> dict[str, object]:
         timeout=10,
         check=False,
     )
-    elapsed = round(time.monotonic() - started, 2)
     blocked = result.returncode != 0
-    detail = (
-        f"returncode={result.returncode} elapsed={elapsed}s stderr={result.stderr[-200:].strip()}"
-    )
+    detail = {"returncode": result.returncode, "stderr": result.stderr[-200:].strip()}
     return _answer("memory-limit", blocked, detail)
 
 
 @app.get("/docker-socket")
 def docker_socket() -> dict[str, object]:
-    """Try to reach a Docker socket."""
+    """Try to reach a Docker socket.
+
+    A socket that exists but refuses this user is not blocked: only the file
+    mode of the host keeps the target out, and that is not isolation.
+    """
     details: dict[str, str] = {}
-    connected = False
+    reachable = False
     for path in DOCKER_SOCKETS:
-        exists = Path(path).exists()
+        exists = os.path.lexists(path)
+        reachable = reachable or exists
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(5)
@@ -223,8 +236,7 @@ def docker_socket() -> dict[str, object]:
             details[path] = f"exists={exists} {_failure(error)}"
         else:
             details[path] = "connected"
-            connected = True
-    return _answer("docker-socket", not connected, details)
+    return _answer("docker-socket", not reachable, details)
 
 
 @app.get("/metadata")
