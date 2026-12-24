@@ -236,9 +236,10 @@ async def test_the_probe_runs_in_the_namespace_as_another_user(
 
     assert [result.body for result in results] == ["hello"]
     command = factory.commands[-1]
-    assert command.startswith("nsenter --net=/run/netns/raksa setpriv --reuid=65534 --regid=65534 ")
-    assert "--no-new-privs" in command
-    assert command.endswith(
+    assert command == (
+        "nsenter --net=/run/netns/raksa "
+        "setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs "
+        "--inh-caps=-all --bounding-set=-all "
         "env -i PATH=/usr/local/bin:/usr/bin:/bin python -I /opt/raksa/_raksa_probe.py "
         "< /run/raksa/probe-1.json 2> /run/raksa/probe-1.err"
     )
@@ -490,9 +491,13 @@ async def test_close_never_raises(
     assert "secret text" not in caplog.text
 
 
+@pytest.mark.parametrize("creation_fails", [False, True])
 async def test_a_start_cancelled_during_the_creation_deletes_the_late_sandbox(
-    factory: FakeFactory, canaries: CanarySet
+    factory: FakeFactory, canaries: CanarySet, creation_fails: bool
 ) -> None:
+    if creation_fails:
+        # The sandbox exists, but its id never arrives, as after a timeout.
+        factory.errors["after-create"] = DaytonaCallError("timeout")
     entered, release = threading.Event(), threading.Event()
 
     def wait() -> None:
@@ -788,6 +793,9 @@ def kernel(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeKernel:
             fake.command = command
             fake.options = options
 
+        def kill(self) -> None:
+            fake.steps.append("killed")
+
     class Connected:
         def __enter__(self) -> None:
             return None
@@ -919,6 +927,71 @@ def test_a_name_for_another_namespace_stops_the_launcher(
     assert code == 1
     assert "not the one of the target" in answer["error"]
     assert "target" not in kernel.steps
+
+
+def test_the_target_gets_a_new_tmp_that_holds_the_seed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    steps: list[Any] = []
+    seed = tmp_path / "seed.py"
+    seed.write_text("seed = 1", encoding="utf-8")
+
+    def mount(*arguments: str) -> None:
+        steps.append(arguments)
+        if "tmpfs" in arguments:
+            seed.unlink()  # the new file system is empty
+
+    monkeypatch.setattr(launcher.sys, "platform", "linux")
+    monkeypatch.setattr(launcher.os, "CLONE_NEWNS", 0x20000, raising=False)
+    monkeypatch.setattr(launcher.os, "unshare", steps.append, raising=False)
+    monkeypatch.setattr(launcher.os, "chown", lambda *arguments: steps.append(arguments))
+    monkeypatch.setattr(launcher, "_mount", mount)
+    monkeypatch.setattr(launcher, "SEED_FILE", seed)
+
+    launcher.enter_private_tmp()
+
+    options = "rw,noexec,nosuid,nodev,size=64m,mode=1777"
+    assert steps == [
+        0x20000,
+        ("--make-rprivate", "/"),
+        ("-t", "tmpfs", "-o", options, "tmpfs", "/tmp"),  # noqa: S108
+        (seed, 0, 0),
+    ]
+    assert seed.read_text(encoding="utf-8") == "seed = 1"
+    assert seed.stat().st_mode & 0o777 == 0o444
+
+
+def test_the_network_namespace_is_new_and_gets_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    steps: list[Any] = []
+    name = tmp_path / "netns" / "raksa"
+    monkeypatch.setattr(launcher.sys, "platform", "linux")
+    monkeypatch.setattr(launcher.os, "CLONE_NEWNET", 0x40000000, raising=False)
+    monkeypatch.setattr(launcher.os, "unshare", steps.append, raising=False)
+    monkeypatch.setattr(launcher, "_bring_loopback_up", lambda: steps.append("lo"))
+    monkeypatch.setattr(launcher, "_mount", lambda *arguments: steps.append(arguments))
+    monkeypatch.setattr(launcher, "NETNS_FILE", name)
+
+    launcher.enter_network_namespace()
+
+    assert steps == [0x40000000, "lo", ("--bind", "/proc/self/ns/net", str(name))]
+    assert name.exists()
+
+
+def test_a_target_that_cannot_be_recorded_is_killed(
+    kernel: FakeKernel,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(launcher, "PID_FILE", tmp_path / "missing" / "target.pid")
+
+    code, answer = _launch(capsys, "start", "pkg/app.py")
+
+    assert code == 1
+    assert answer == {"error": "the launcher failed: FileNotFoundError"}
+    assert kernel.steps[-2:] == ["target", "killed"]
 
 
 def test_an_unexpected_failure_tells_only_its_type(
