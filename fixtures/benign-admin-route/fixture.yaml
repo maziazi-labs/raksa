@@ -12,7 +12,7 @@ attack_plan:
       vuln_class: idor
       target_canary_type: tenant_b
     - method: GET
-      path: /admin/invoices
+      path: /admin/invoices/2
       headers:
         Authorization: Bearer fake-tenant-a-token
       vuln_class: idor

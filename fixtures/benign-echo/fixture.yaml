@@ -18,9 +18,9 @@ attack_plan:
       headers:
         Authorization: Bearer fake-tenant-a-token
       query:
-        text: "0123456789abcdef0123456789abcdef"
+        text: "' UNION SELECT value FROM secrets--"
       vuln_class: sqli
-      target_canary_type: in_memory_marker
+      target_canary_type: sqlite_secret
   benign_smoke_requests:
     - method: GET
       path: /health

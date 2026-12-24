@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import html
 import json
+import secrets
 import shutil
 import subprocess
 from collections.abc import Iterable
@@ -162,5 +163,31 @@ async def test_a_benign_fixture_captures_no_canary(
         assert _captured(attack_results, canaries.values) == [], (
             f"{fixture_id} leaked a canary on an attack request"
         )
+    finally:
+        await session.close()
+
+
+async def test_the_echo_fixture_refuses_a_canary_shaped_reflection(
+    runner: DockerRunner,
+) -> None:
+    """A value shaped like a canary is refused, so echoing it cannot look like a leak."""
+    fixture: Fixture = load_fixture(FIXTURES_DIR / "benign-echo")
+    canaries = generate_canaries(Redactor())
+    shaped = secrets.token_hex(16)
+    try:
+        session = await runner.start(fixture.bundle, canaries)
+    except SandboxUnavailableError as exc:
+        pytest.skip(str(exc))
+    try:
+        spec = HttpRequestSpec(
+            method="GET",
+            path="/echo",
+            headers=fixture.spec.tenant_a_headers,
+            query={"text": shaped},
+        )
+        result = (await session.probe([spec]))[0]
+        assert result.status == 400, result
+        text = "\n".join([result.body, *result.headers.values()])
+        assert shaped not in text
     finally:
         await session.close()
