@@ -139,13 +139,22 @@ jobs:
           from pathlib import Path
 
           from raksa_core.redaction import Redactor
+          from raksa_core.sandbox.canary import CANARY_VALUE_LENGTH
 
           text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
           redactor = Redactor()
           # Canary values are generated at run time, so they are collected from
           # the log itself before anything is stored or sent.
-          for value in re.findall(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", text):
+          canaries = re.findall(
+              rf"(?<![0-9a-f])[0-9a-f]{{{CANARY_VALUE_LENGTH}}}(?![0-9a-f])", text
+          )
+          for value in canaries:
               redactor.add_canary(value)
+          # pytest abbreviates long values in assertion diffs as prefix...suffix.
+          for token in re.findall(r"[0-9a-f]+\.\.\.[0-9a-f]+", text):
+              prefix, suffix = token.split("...", 1)
+              if any(value.startswith(prefix) and value.endswith(suffix) for value in canaries):
+                  redactor.add_canary(token)
           for name, value in os.environ.items():
               if value and len(value) >= 8 and re.search(r"(KEY|PASSWORD|SECRET|TOKEN)", name):
                   redactor.add_secret(value)
