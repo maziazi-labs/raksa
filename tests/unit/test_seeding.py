@@ -921,9 +921,15 @@ FIXTURES = list_fixtures()
 VULNERABLE_FIXTURES = [fixture for fixture in FIXTURES if fixture.spec.vuln_class is not None]
 BENIGN_FIXTURES = [fixture for fixture in FIXTURES if fixture.spec.vuln_class is None]
 
+# The attacks of a benign fixture that the planner seeds with another canary than the one
+# they target, as (fixture, class) -> seeded canary. `benign-echo` holds no data at all, so
+# there is no SQL secret to plant. The planner answers with the file canary because the app
+# names the canary file in its deny-list: the dead-constant limit of `detect_canary_reads`.
+SEEDED_WITH_ANOTHER_CANARY = {("benign-echo", "sqli"): "file_canary"}
+
 
 @pytest.mark.parametrize("fixture", VULNERABLE_FIXTURES, ids=lambda fixture: fixture.spec.id)
-def test_every_built_in_fixture_can_be_seeded_for_its_class(fixture: Fixture) -> None:
+def test_every_vulnerable_fixture_can_be_seeded_for_its_class(fixture: Fixture) -> None:
     """Each vulnerable fixture is a self-contained app: its class can be seeded with the
     canary its attack plan declares."""
     spec = fixture.spec
@@ -939,13 +945,19 @@ def test_every_built_in_fixture_can_be_seeded_for_its_class(fixture: Fixture) ->
 def test_every_benign_fixture_can_be_seeded_for_the_classes_it_is_attacked_with(
     fixture: Fixture,
 ) -> None:
-    """A benign fixture has no class of its own. Its pass is only worth something when
-    every class its attack plan tries can be seeded."""
-    attacked = {attack.vuln_class for attack in fixture.spec.attack_plan.attacks}
+    """A benign fixture has no class of its own. Every class its attack plan tries can be
+    seeded, with the canary the attack targets unless `SEEDED_WITH_ANOTHER_CANARY` names it."""
+    spec = fixture.spec
+    attacks = spec.attack_plan.attacks
+    attacked = {attack.vuln_class for attack in attacks}
     assert attacked
     decision = plan_seeding(fixture.bundle, _static(*sorted(attacked)), _canaries())
     assert not decision.degraded, decision.reason
     assert set(decision.testable_classes) == attacked
+    seeded = {seeding.vuln_class: seeding.canary for seeding in decision.classes}
+    for attack in attacks:
+        exception = SEEDED_WITH_ANOTHER_CANARY.get((spec.id, attack.vuln_class))
+        assert seeded[attack.vuln_class] == (exception or attack.target_canary_type)
 
 
 def test_the_built_in_fixtures_cover_both_kinds() -> None:
