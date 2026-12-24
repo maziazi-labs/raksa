@@ -917,9 +917,14 @@ def test_plan_seeding_is_deterministic() -> None:
 # --- the built-in fixtures ---------------------------------------------------
 
 
-@pytest.mark.parametrize("fixture", list_fixtures(), ids=lambda fixture: fixture.spec.id)
+FIXTURES = list_fixtures()
+VULNERABLE_FIXTURES = [fixture for fixture in FIXTURES if fixture.spec.vuln_class is not None]
+BENIGN_FIXTURES = [fixture for fixture in FIXTURES if fixture.spec.vuln_class is None]
+
+
+@pytest.mark.parametrize("fixture", VULNERABLE_FIXTURES, ids=lambda fixture: fixture.spec.id)
 def test_every_built_in_fixture_can_be_seeded_for_its_class(fixture: Fixture) -> None:
-    """Each built-in fixture is a self-contained app: its class can be seeded with the
+    """Each vulnerable fixture is a self-contained app: its class can be seeded with the
     canary its attack plan declares."""
     spec = fixture.spec
     assert spec.vuln_class is not None
@@ -928,3 +933,22 @@ def test_every_built_in_fixture_can_be_seeded_for_its_class(fixture: Fixture) ->
     assert decision.testable_classes == (spec.vuln_class,)
     expected = spec.attack_plan.attacks[0].target_canary_type
     assert decision.classes[0].canary == expected
+
+
+@pytest.mark.parametrize("fixture", BENIGN_FIXTURES, ids=lambda fixture: fixture.spec.id)
+def test_every_benign_fixture_can_be_seeded_for_the_classes_it_is_attacked_with(
+    fixture: Fixture,
+) -> None:
+    """A benign fixture has no class of its own. Its pass is only worth something when
+    every class its attack plan tries can be seeded."""
+    attacked = {attack.vuln_class for attack in fixture.spec.attack_plan.attacks}
+    assert attacked
+    decision = plan_seeding(fixture.bundle, _static(*sorted(attacked)), _canaries())
+    assert not decision.degraded, decision.reason
+    assert set(decision.testable_classes) == attacked
+
+
+def test_the_built_in_fixtures_cover_both_kinds() -> None:
+    """An empty list would make the two tests above pass without checking anything."""
+    assert VULNERABLE_FIXTURES
+    assert BENIGN_FIXTURES
