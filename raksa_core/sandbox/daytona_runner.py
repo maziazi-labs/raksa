@@ -74,6 +74,7 @@ from raksa_core.schemas import ExecutionMode, HttpRequestSpec, TargetBundle
 
 LAUNCHER_NAME: Final = "_raksa_launch.py"
 LAUNCHER_PATH: Final = f"{launcher.STATE_DIR}/{LAUNCHER_NAME}"
+LAUNCHER_COMMAND: Final = f"{launcher.PYTHON} -I {LAUNCHER_PATH}"
 
 PROBE_ID: Final = 65534
 """The user and the group of the probe. The target is another user."""
@@ -222,10 +223,7 @@ class DaytonaRunner:
 
     async def _launch(self, sandbox_id: str, entry: str) -> None:
         """Start the target, and make sure that the launcher says so."""
-        command = (
-            f"chmod 0500 {LAUNCHER_PATH} && "
-            f"{launcher.PYTHON} -I {LAUNCHER_PATH} start {shlex.quote(entry)}"
-        )
+        command = f"chmod 0500 {LAUNCHER_PATH} && {LAUNCHER_COMMAND} start {shlex.quote(entry)}"
         result = await asyncio.to_thread(self._factory.exec, sandbox_id, command, LAUNCH_TIMEOUT)
         answer = _document_of(result)
         if result.exit_code != 0 or answer.get("started") is not True:
@@ -309,7 +307,7 @@ class DaytonaSession:
         while True:
             if await self.health() == 200:
                 return
-            status = _document_of(await self._exec(f"{_LAUNCHER} status", STATUS_TIMEOUT))
+            status = _document_of(await self._exec(f"{LAUNCHER_COMMAND} status", STATUS_TIMEOUT))
             if status.get("running") is not True:
                 # Redacted before it is shortened: half a value is not recognised.
                 log = self._redactor.redact(str(status.get("log", "")))
@@ -389,9 +387,6 @@ class _Creation:
     def _is_abandoned(self) -> bool:
         with self._lock:
             return self._abandoned
-
-
-_LAUNCHER: Final = f"{launcher.PYTHON} -I {LAUNCHER_PATH}"
 
 
 def _files_of(bundle: TargetBundle, canaries: CanarySet) -> dict[str, bytes]:

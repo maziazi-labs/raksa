@@ -206,7 +206,12 @@ def start(entry: str) -> None:
             env=env,
             start_new_session=True,
         )
-    PID_FILE.write_text(f"{process.pid} {_start_time(process.pid)}", encoding="utf-8")
+    try:
+        PID_FILE.write_text(f"{process.pid} {_start_time(process.pid)}", encoding="utf-8")
+    except BaseException:
+        # An error promises that no target runs.
+        process.kill()
+        raise
 
 
 def status() -> dict[str, object]:

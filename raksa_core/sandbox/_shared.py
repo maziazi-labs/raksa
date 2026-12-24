@@ -78,16 +78,16 @@ def file_in(root: Path, name: str) -> Path:
 def env_file(canaries: CanarySet) -> str:
     """The environment file that carries the canary values.
 
-    The file is read by the Docker CLI, so the values never reach the
-    process list of the host. The values are hexadecimal, so no line of the
-    file can hold a second line.
+    The Docker CLI reads it on the host, and the launcher reads it inside a
+    Daytona sandbox, so the values never reach a process list. The values are
+    hexadecimal, so no line of the file can hold a second line.
     """
     lines = [f"{name}={value}" for name, value in sorted(canary_env(canaries).items())]
     return "\n".join(lines) + "\n"
 
 
 def first_line(text: bytes) -> str:
-    """The first line of the output of the Docker CLI."""
+    """The first line of what the Docker CLI or the probe printed."""
     return first_line_of(text.decode("utf-8", errors="replace"))
 
 
