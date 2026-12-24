@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "raksa"
 # Owned by release-please. Do not edit by hand.
-version = "0.2.0"
+version = "0.3.0"
 description = "Security gate for Python FastAPI services: fast checks while you code, exploit-verified patches before you merge."
 readme = "README.md"
 requires-python = ">=3.12"
