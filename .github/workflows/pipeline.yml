@@ -111,7 +111,46 @@ jobs:
           cache-to: type=gha,mode=max,scope=raksa-sandbox
 
       - name: Run the sandbox suite
-        run: uv run --no-sync pytest tests/sandbox > "$RUNNER_TEMP/sandbox.log" 2>&1
+        run: |
+          # Record every canary value the suite creates, so redaction also
+          # covers encoded or truncated forms that never appear verbatim.
+          cat > "$RUNNER_TEMP/raksa_ci_canary_plugin.py" <<'PY'
+          import os
+          import secrets
+          from pathlib import Path
+
+          from raksa_core.redaction import Redactor
+          from raksa_core.sandbox.canary import CANARY_VALUE_LENGTH
+
+          _CANARY_FILE = Path(os.environ["RAKSA_CI_CANARY_FILE"])
+          _ADD_CANARY = Redactor.add_canary
+          _TOKEN_HEX = secrets.token_hex
+
+
+          def _record(value: str) -> None:
+              with _CANARY_FILE.open("a", encoding="utf-8") as handle:
+                  handle.write(f"{value}\n")
+
+
+          def _recording_add_canary(self: Redactor, value: str) -> None:
+              _record(value)
+              _ADD_CANARY(self, value)
+
+
+          def _recording_token_hex(nbytes: int | None = None) -> str:
+              value = _TOKEN_HEX() if nbytes is None else _TOKEN_HEX(nbytes)
+              if len(value) == CANARY_VALUE_LENGTH:
+                  _record(value)
+              return value
+
+
+          Redactor.add_canary = _recording_add_canary
+          secrets.token_hex = _recording_token_hex
+          PY
+          RAKSA_CI_CANARY_FILE="$RUNNER_TEMP/canaries.txt" \
+          PYTHONPATH="$RUNNER_TEMP" \
+            uv run --no-sync pytest -p raksa_ci_canary_plugin tests/sandbox \
+              > "$RUNNER_TEMP/sandbox.log" 2>&1
 
       - name: Collect sandbox diagnostics
         if: failure()
@@ -132,7 +171,7 @@ jobs:
             echo "the sandbox suite produced no output" > "$RUNNER_TEMP/sandbox.redacted.log"
             exit 0
           fi
-          uv run --no-sync python - "$RUNNER_TEMP/sandbox.log" "$RUNNER_TEMP/sandbox.redacted.log" <<'PY'
+          uv run --no-sync python - "$RUNNER_TEMP/sandbox.log" "$RUNNER_TEMP/sandbox.redacted.log" "$RUNNER_TEMP/canaries.txt" <<'PY'
           import os
           import re
           import sys
@@ -142,19 +181,28 @@ jobs:
           from raksa_core.sandbox.canary import CANARY_VALUE_LENGTH
 
           text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-          redactor = Redactor()
-          # Canary values are generated at run time, so they are collected from
-          # the log itself before anything is stored or sent.
-          canaries = re.findall(
-              rf"(?<![0-9a-f])[0-9a-f]{{{CANARY_VALUE_LENGTH}}}(?![0-9a-f])", text
+          known: set[str] = set()
+          canary_file = Path(sys.argv[3])
+          if canary_file.is_file():
+              known.update(
+                  line.strip()
+                  for line in canary_file.read_text(encoding="utf-8").splitlines()
+                  if line.strip()
+              )
+          # Fall back to the log itself in case the recording plugin never ran.
+          known.update(
+              re.findall(rf"(?<![0-9a-f])[0-9a-f]{{{CANARY_VALUE_LENGTH}}}(?![0-9a-f])", text)
           )
-          for value in canaries:
+          redactor = Redactor()
+          for value in known:
               redactor.add_canary(value)
-          # pytest abbreviates long values in assertion diffs as prefix...suffix.
-          for token in re.findall(r"[0-9a-f]+\.\.\.[0-9a-f]+", text):
-              prefix, suffix = token.split("...", 1)
-              if any(value.startswith(prefix) and value.endswith(suffix) for value in canaries):
-                  redactor.add_canary(token)
+          # pytest abbreviates long values in assertion diffs as prefix...suffix,
+          # and may keep only the prefix or only the suffix.
+          for token in re.findall(
+              r"(?<![0-9a-f])(?:[0-9a-f]{4,}\.\.\.(?:[0-9a-f]+)?|\.\.\.[0-9a-f]{4,})(?![0-9a-f])",
+              text,
+          ):
+              redactor.add_canary(token)
           for name, value in os.environ.items():
               if value and len(value) >= 8 and re.search(r"(KEY|PASSWORD|SECRET|TOKEN)", name):
                   redactor.add_secret(value)
