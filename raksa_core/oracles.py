@@ -30,8 +30,11 @@ to keep the ordinary words of a body out of the result and long enough to
 hold the 44 characters of a 32 byte value.
 """
 
+HTML_ENTITY_PADDING: Final = re.compile(r"&#0+(?=[0-9])")
+"""The start of a numeric HTML entity with leading zeros, which carry no meaning."""
+
 ENDLESS_HTML_ENTITY: Final = re.compile(r"&#[0-9]{1000,};?")
-"""A numeric HTML entity that names no character.
+"""A numeric HTML entity that names no character, once its leading zeros are gone.
 
 Python raises on a number of more than 4300 digits, so a target could stop
 the oracle with one entity.
@@ -45,6 +48,9 @@ JSON_SHORT_ESCAPES: Final = {"/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r
 
 URL_SAFE_TO_STANDARD: Final = str.maketrans("-_", "+/")
 """Folds the url-safe alphabet of base64 into the standard one."""
+
+WITHOUT_URL_SAFE: Final = str.maketrans("", "", "-_")
+"""Drops the characters that only the url-safe alphabet of base64 holds."""
 
 WHITESPACE: Final = re.compile(r"\s+")
 """Every whitespace run, used to fold a wrapped base64 blob back together."""
@@ -127,10 +133,16 @@ def _decodings(text: str, decoded_runs: dict[str, str]) -> set[str]:
     """Return the decoded forms of one text."""
     return {
         unquote(text),
-        html.unescape(ENDLESS_HTML_ENTITY.sub("\ufffd", text)),
+        _unescape_html(text),
         _unescape_json(text),
         _decode_base64(text, decoded_runs),
     }
+
+
+def _unescape_html(text: str) -> str:
+    """Return the text without its HTML entities."""
+    unpadded = HTML_ENTITY_PADDING.sub("&#", text)
+    return html.unescape(ENDLESS_HTML_ENTITY.sub("\ufffd", unpadded))
 
 
 def _unescape_json(text: str) -> str:
@@ -179,6 +191,9 @@ def _decode_base64_run(run: str, decoded_runs: dict[str, str]) -> str:
     over after the last group of four holds no whole byte and makes the decoder
     reject the entire run, so it is dropped.
 
+    A dash or an underscore is a character of the url-safe alphabet or a
+    separator inside a standard blob, so the run is read both ways.
+
     The result is kept in `decoded_runs`: the same run is met again in the
     next decoding pass, because a decoded blob holds the run it came from.
     The cache belongs to one call of `captured_canaries`, so no response of
@@ -187,13 +202,14 @@ def _decode_base64_run(run: str, decoded_runs: dict[str, str]) -> str:
     cached = decoded_runs.get(run)
     if cached is not None:
         return cached
-    characters = run.rstrip("=").translate(URL_SAFE_TO_STANDARD)
+    blob = run.rstrip("=")
     parts: set[str] = set()
-    for offset in range(4):
-        piece = characters[offset:]
-        if len(piece) % 4 == 1:
-            piece = piece[:-1]
-        parts.add(base64.b64decode(piece + "=" * (-len(piece) % 4)).decode("latin-1"))
+    for characters in {blob.translate(URL_SAFE_TO_STANDARD), blob.translate(WITHOUT_URL_SAFE)}:
+        for offset in range(4):
+            piece = characters[offset:]
+            if len(piece) % 4 == 1:
+                piece = piece[:-1]
+            parts.add(base64.b64decode(piece + "=" * (-len(piece) % 4)).decode("latin-1"))
     decoded = "\n".join(sorted(parts))
     decoded_runs[run] = decoded
     return decoded
