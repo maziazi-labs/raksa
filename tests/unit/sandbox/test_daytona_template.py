@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from daytona.v0 import DaytonaNotFoundError
+from daytona.v0 import DaytonaError, DaytonaNotFoundError
 
 from raksa_core.recon.imports import sandbox_requirements
 from raksa_core.sandbox import daytona_template
@@ -192,6 +192,7 @@ class FakeSnapshots:
         self.state = state
         self.built_state = built_state
         self.created: list[Any] = []
+        self.activated: list[str] = []
 
     def get(self, name: str) -> SimpleNamespace:
         if self.state is None:
@@ -200,6 +201,10 @@ class FakeSnapshots:
 
     def create(self, params: Any, *, on_logs: Any) -> SimpleNamespace:
         self.created.append(params)
+        return SimpleNamespace(state=self.built_state)
+
+    def activate(self, name: str) -> SimpleNamespace:
+        self.activated.append(name)
         return SimpleNamespace(state=self.built_state)
 
 
@@ -233,9 +238,20 @@ def test_a_snapshot_that_is_ready_is_not_built_again() -> None:
     build_snapshot(_client(snapshots), lambda _: None)
 
     assert snapshots.created == []
+    assert snapshots.activated == []
 
 
-@pytest.mark.parametrize(("state", "built"), [("build_failed", "active"), (None, "error")])
+def test_a_snapshot_that_sleeps_is_activated_and_not_built_again() -> None:
+    snapshots = FakeSnapshots(state="inactive")
+
+    assert build_snapshot(_client(snapshots), lambda _: None) == snapshot_name()
+    assert snapshots.activated == [snapshot_name()]
+    assert snapshots.created == []
+
+
+@pytest.mark.parametrize(
+    ("state", "built"), [("build_failed", "active"), (None, "error"), ("inactive", "error")]
+)
 def test_a_snapshot_that_is_not_active_is_an_error(state: str | None, built: str) -> None:
     with pytest.raises(SnapshotBuildError, match=snapshot_name()):
         build_snapshot(_client(FakeSnapshots(state, built)), lambda _: None)
@@ -249,3 +265,33 @@ def test_the_build_needs_an_api_key(
 
     assert daytona_template.main() == 1
     assert "DAYTONA_API_KEY" in capsys.readouterr().err
+
+
+def test_a_failed_build_is_reported_without_the_api_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = "dtn-test-5b1e-do-not-leak"
+
+    class FailingSnapshots(FakeSnapshots):
+        def get(self, name: str) -> SimpleNamespace:
+            raise DaytonaError(f"the key {key} was refused")
+
+    class FakeDaytona:
+        def __init__(self, config: Any) -> None:
+            assert config.api_key == key
+            self.v0 = _client(FailingSnapshots(state=None))
+
+        def __enter__(self) -> "FakeDaytona":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    monkeypatch.setattr("daytona.Daytona", FakeDaytona)
+    settings = Settings(_env_file=None, daytona_api_key=key)
+    monkeypatch.setattr(daytona_template, "get_settings", lambda: settings)
+
+    assert daytona_template.main() == 1
+    captured = capsys.readouterr()
+    assert "[REDACTED]" in captured.err
+    assert key not in captured.out + captured.err

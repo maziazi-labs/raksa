@@ -5,7 +5,8 @@ change to one of the files in `snapshot.SNAPSHOT_FILES`:
 
     uv run --env-file .env python -m raksa_core.sandbox.daytona_template
 
-The command is safe to repeat: a snapshot that is ready is not built again.
+The command is safe to repeat: a snapshot that is ready is not built again, and
+one that Daytona put to sleep is woken up.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def snapshot_params() -> CreateSnapshotParams:
 
 
 def build_snapshot(client: Any, log: Callable[[str], None]) -> str:
-    """Build the snapshot if the account does not hold it yet, and return its name.
+    """Make sure that the account holds the snapshot, ready to use, and return its name.
 
     `client` is the v0 client of the Daytona SDK.
     """
@@ -60,13 +61,22 @@ def build_snapshot(client: Any, log: Callable[[str], None]) -> str:
     except DaytonaNotFoundError:
         log(f"building {name}")
         snapshot = client.snapshot.create(snapshot_params(), on_logs=log)
-    state = str(getattr(snapshot.state, "value", snapshot.state))
+    if _state_of(snapshot) == "inactive":
+        # Daytona puts a snapshot to sleep after two weeks without use.
+        log(f"activating {name}")
+        snapshot = client.snapshot.activate(name)
+    state = _state_of(snapshot)
     if state != "active":
         raise SnapshotBuildError(
             f"the snapshot {name} is {state!r}; if it failed, delete it in Daytona and build again"
         )
     log(f"{name} is ready")
     return name
+
+
+def _state_of(snapshot: Any) -> str:
+    """The state of a snapshot, as Daytona names it."""
+    return str(getattr(snapshot.state, "value", snapshot.state))
 
 
 def main() -> int:
