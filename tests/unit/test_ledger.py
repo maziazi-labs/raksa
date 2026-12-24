@@ -152,7 +152,17 @@ async def test_a_failed_run_is_kept(path: Path) -> None:
     assert_one_chain(path, {"scan-1"})
 
 
-@pytest.mark.parametrize("statement", ["UPDATE runs SET payload = '{}'", "DELETE FROM runs"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE runs SET payload = '{}'",
+        "DELETE FROM runs",
+        "INSERT OR REPLACE INTO runs VALUES (1, 'x', 'x', 'x', '{}')",
+        "INSERT OR REPLACE INTO runs SELECT NULL, scan_id, 'x', 'x', '{}' FROM runs",
+        "INSERT OR REPLACE INTO runs SELECT NULL, 'x', prev_hash, 'x', '{}' FROM runs",
+        "INSERT OR REPLACE INTO runs SELECT NULL, 'x', 'x', run_digest, '{}' FROM runs",
+    ],
+)
 async def test_a_stored_run_cannot_be_changed(path: Path, statement: str) -> None:
     await store_at(path).append(scan())
 

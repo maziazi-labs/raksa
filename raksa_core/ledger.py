@@ -30,6 +30,8 @@ GENESIS_HASH: Final = "0" * 64
 BUSY_TIMEOUT_SECONDS: Final = 10.0
 
 # `prev_hash` is unique, so two rows can never continue the chain from the same run.
+# The insert trigger is for INSERT OR REPLACE: it removes the row it conflicts with,
+# and SQLite does not fire the delete trigger for that by default.
 _SCHEMA: Final = """
 CREATE TABLE runs (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,6 +40,13 @@ CREATE TABLE runs (
     run_digest TEXT NOT NULL UNIQUE,
     payload TEXT NOT NULL
 );
+CREATE TRIGGER runs_no_replace BEFORE INSERT ON runs
+WHEN EXISTS (
+    SELECT 1 FROM runs
+    WHERE seq = NEW.seq OR scan_id = NEW.scan_id
+        OR prev_hash = NEW.prev_hash OR run_digest = NEW.run_digest
+)
+BEGIN SELECT RAISE(ABORT, 'the ledger is append-only'); END;
 CREATE TRIGGER runs_no_update BEFORE UPDATE ON runs
 BEGIN SELECT RAISE(ABORT, 'the ledger is append-only'); END;
 CREATE TRIGGER runs_no_delete BEFORE DELETE ON runs
@@ -80,7 +89,9 @@ class SqliteLedgerStore:
         """Persist a finished run and return its digest, chained to the previous run.
 
         A run that is not finished raises `ValueError`. A `scan_id` that is
-        already stored raises `sqlite3.IntegrityError` and changes nothing.
+        already stored raises `sqlite3.IntegrityError` and changes nothing. A
+        cancelled call may already have stored the run: check with `get` before
+        a retry.
         """
         if scan.status not in ("COMPLETED", "FAILED"):
             raise ValueError(f"only a finished run can be stored, not one that is {scan.status}")
@@ -91,7 +102,8 @@ class SqliteLedgerStore:
         async with self._connect() as db:
             # IMMEDIATE takes the write lock before the read: no other writer can
             # append between reading the last digest and inserting the next row.
-            # An error or a cancellation closes the connection, which rolls back.
+            # Leaving the block early closes the connection, which rolls back
+            # unless the commit has already run.
             await db.execute("BEGIN IMMEDIATE")
             async with db.execute("SELECT run_digest FROM runs ORDER BY seq DESC LIMIT 1") as rows:
                 last = await rows.fetchone()
