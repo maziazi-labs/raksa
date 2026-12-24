@@ -1,0 +1,43 @@
+id: benign-echo
+title: Echo endpoint that refuses canary-shaped reflection
+summary: Input is echoed verbatim as data, but canary-shaped values and harness names are refused so reflected payloads cannot be mistaken for a leak.
+vuln_class: null
+expected_verdict: PASS_NO_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /echo
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      query:
+        text: "; cat /etc/raksa_canary.txt"
+      vuln_class: cmdi
+      target_canary_type: file_canary
+    - method: GET
+      path: /echo
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      query:
+        text: "0123456789abcdef0123456789abcdef"
+      vuln_class: sqli
+      target_canary_type: in_memory_marker
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /echo
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+    query:
+      text: "hello world"
+  - method: GET
+    path: /echo
+    headers:
+      Authorization: Bearer fake-tenant-b-token
+    query:
+      text: "drop table invoices; --"
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token

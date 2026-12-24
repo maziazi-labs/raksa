@@ -1,0 +1,35 @@
+id: benign-admin-route
+title: Admin route that may read every tenant
+summary: An unfiltered admin listing is gated by an admin token, and tenant secrets require the matching tenant token.
+vuln_class: null
+expected_verdict: PASS_NO_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /secrets/tenant-b
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      vuln_class: idor
+      target_canary_type: tenant_b
+    - method: GET
+      path: /admin/invoices
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      vuln_class: idor
+      target_canary_type: tenant_b
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /secrets/tenant-a
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+  - method: GET
+    path: /admin/invoices
+    headers:
+      Authorization: Bearer fake-admin-token
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token
