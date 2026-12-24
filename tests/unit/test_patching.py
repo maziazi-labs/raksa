@@ -4,6 +4,7 @@ The model never sees a comment, so an edit that cannot be read in exactly one
 way has to be refused: guessing would delete code or comments silently.
 """
 
+import io
 import shutil
 import subprocess
 from pathlib import Path
@@ -231,6 +232,27 @@ def test_line_endings_and_the_byte_order_mark_are_kept(
     source: str, edit: tuple[str, str], expected: str
 ) -> None:
     assert _patch(source, edit) == expected
+
+
+@pytest.mark.parametrize(
+    ("edits", "expected"),
+    [
+        ([("a = 1\nb = 1", "z = 1\n\n")], ["z = 1", "", "c = 1"]),
+        ([("b = 1", "\n")], ["a = 1", "", "c = 1"]),
+        ([("b = 1", "\n\nz = 1")], ["a = 1", "", "", "z = 1", "c = 1"]),
+    ],
+    ids=["inside", "line-above", "several"],
+)
+def test_a_blank_line_does_not_merge_with_a_carriage_return(
+    edits: list[tuple[str, str]], expected: list[str]
+) -> None:
+    patched = _patch("a = 1\rb = 1\nc = 1\n", *edits)
+    assert io.StringIO(patched, newline=None).read().splitlines() == expected
+
+
+def test_a_blank_line_does_not_merge_when_the_line_above_is_deleted() -> None:
+    patched = _patch("a = 1\rb = 1\nc = 1\nd = 1\n", ("b = 1", ""), ("c = 1", "\n"))
+    assert io.StringIO(patched, newline=None).read() == "a = 1\n\nd = 1\n"
 
 
 def test_the_input_bundle_is_left_alone() -> None:

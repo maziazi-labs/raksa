@@ -235,14 +235,23 @@ def _locate(redacted: str, index: int, edit: SearchReplaceEdit) -> tuple[int, in
 
 
 def _replacement(lines: list[str], span: _Span) -> list[str]:
-    """The new lines of an edit, with the line endings of the lines they replace."""
+    """The new lines of an edit, with the line endings of the lines they replace.
+
+    In a file that uses the lone carriage return, a blank line that is only a
+    newline would merge with a carriage return above it and disappear, so it
+    is written with both characters. A blank line outside the edit is never
+    rewritten: it can still merge when the lines above it are deleted.
+    """
     texts = [line.removesuffix("\n") for line in io.StringIO(_with_newlines(span.replace))]
     if not texts:
         return []
     last_ending = _ending(lines[span.last])
     # A last line without an ending says nothing about the file: ask the line above.
     ending = _ending(lines[span.first]) or (_ending(lines[span.first - 1]) if span.first else "\n")
-    return [text + ending for text in texts[:-1]] + [texts[-1] + last_ending]
+    new = [text + ending for text in texts[:-1]] + [texts[-1] + last_ending]
+    if any(line.endswith("\r") for line in lines):
+        return ["\r\n" if line == "\n" else line for line in new]
+    return new
 
 
 def _ending(line: str) -> str:
