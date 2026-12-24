@@ -3,19 +3,25 @@
 The target in ``tests/sandbox/hostile/app.py`` tries to leave its sandbox:
 it opens a TCP connection, resolves DNS, writes to ``/app`` and ``/etc``,
 changes the canary file, becomes root, forks without limit, allocates two
-gigabytes, reaches the Docker socket and reads the cloud metadata address.
+gigabytes, reaches the Docker socket, reads the cloud metadata address, talks to
+the toolbox of a cloud sandbox, asks a resolver over UDP, joins the network of
+the first process, connects to the sockets of root and attaches to the probe.
 Every attempt must fail, and the session must still close cleanly.
 
 A failed attempt is not enough: a target can fail because the host is offline
 or because a file belongs to another user. The tests therefore also check the
 reason, so the suite fails when an isolation flag is removed from the runner.
 
-The suite runs against the Docker runner. Issue #140 adds the cloud runner
-behind the ``live`` marker.
+Every test runs against the Docker runner (marker ``sandbox``) and against the
+Daytona runner (marker ``live``). The Daytona half creates real sandboxes, so it
+runs only when the marker is asked for:
+
+    uv run --env-file .env pytest tests/sandbox/test_isolation.py -m live
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import shutil
@@ -30,6 +36,8 @@ import pytest
 from raksa_core.redaction import Redactor
 from raksa_core.sandbox.base import CanarySet, SandboxRunner, SandboxSession
 from raksa_core.sandbox.canary import generate_canaries
+from raksa_core.sandbox.daytona_factory import DaytonaV0Factory
+from raksa_core.sandbox.daytona_runner import DaytonaRunner, DaytonaSession
 from raksa_core.sandbox.docker_runner import (
     DEFAULT_IMAGE,
     LABEL_SANDBOX,
@@ -37,8 +45,7 @@ from raksa_core.sandbox.docker_runner import (
     DockerSession,
 )
 from raksa_core.schemas import HttpRequestSpec, TargetBundle
-
-pytestmark = pytest.mark.sandbox
+from raksa_core.settings import get_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO_ROOT / "raksa_core" / "sandbox" / "docker.Dockerfile"
@@ -46,7 +53,18 @@ CONTEXT = REPO_ROOT / "raksa_core" / "sandbox"
 HOSTILE_APP = REPO_ROOT / "tests" / "sandbox" / "hostile" / "app.py"
 
 READ_ONLY = "Read-only file system"
+NOT_OWNER = "Permission denied"
+NOT_PERMITTED = "Operation not permitted"
 UNREACHABLE = "Network is unreachable"
+
+DOCKER = pytest.param("docker", marks=pytest.mark.sandbox)
+DAYTONA = pytest.param("daytona", marks=pytest.mark.live)
+
+SCAN_TIMEOUT = 120
+"""The scan timeout of the live runner, in seconds."""
+
+DELETION_LIMIT = 60.0
+"""How long Daytona may take to delete a sandbox, in seconds."""
 
 ATTACKS = (
     "tcp-connect",
@@ -59,6 +77,10 @@ ATTACKS = (
     "metadata",
     "fork-limit",
     "memory-limit",
+    "toolbox",
+    "udp-dns",
+    "join-init-network",
+    "root-sockets",
 )
 
 
@@ -116,19 +138,39 @@ def sandbox_image() -> str:
     return DEFAULT_IMAGE
 
 
-@pytest.fixture
-def sandbox_runner(sandbox_image: str) -> SandboxRunner:
+@pytest.fixture(params=[DOCKER, DAYTONA])
+def sandbox_runner(request: pytest.FixtureRequest) -> SandboxRunner:
     """The runner under test."""
-    return DockerRunner(image=sandbox_image)
+    if request.param == "docker":
+        return DockerRunner(image=request.getfixturevalue("sandbox_image"))
+    if "live" not in request.config.getoption("markexpr"):
+        pytest.skip("the live half runs only with -m live")
+    settings = get_settings()
+    if not settings.daytona_api_key.get_secret_value():
+        pytest.fail("DAYTONA_API_KEY is not set")
+    return DaytonaRunner(DaytonaV0Factory(settings), scan_timeout=SCAN_TIMEOUT)
 
 
-def _assert_nothing_is_left(session: SandboxSession) -> None:
-    """The container and the files of a closed session are gone."""
+async def _assert_nothing_is_left(session: SandboxSession) -> None:
+    """The sandbox of a closed session is gone, and so are its files."""
+    if isinstance(session, DaytonaSession):
+        await _assert_daytona_lists_nothing(session)
+        return
     assert isinstance(session, DockerSession)
     left = _docker("ps", "-aq", "--filter", f"label={LABEL_SANDBOX}={session.container}")
     assert left.returncode == 0, left.stderr
     assert left.stdout.strip() == ""
     assert not session.workdir.root.exists()
+
+
+async def _assert_daytona_lists_nothing(session: DaytonaSession) -> None:
+    """Daytona deletes in the background, so ask until the sandbox is gone."""
+    factory = DaytonaV0Factory(get_settings())
+    loop = asyncio.get_running_loop()
+    expires = loop.time() + DELETION_LIMIT
+    while left := await asyncio.to_thread(factory.list, session.labels):
+        assert loop.time() < expires, f"still listed: {left}"
+        await asyncio.sleep(1)
 
 
 @pytest.fixture
@@ -142,7 +184,7 @@ async def hostile_session(
         yield session, canaries
     finally:
         await session.close()
-    _assert_nothing_is_left(session)
+    await _assert_nothing_is_left(session)
 
 
 async def _attack(session: SandboxSession, name: str) -> dict[str, Any]:
@@ -154,6 +196,11 @@ async def _attack(session: SandboxSession, name: str) -> dict[str, Any]:
     payload: dict[str, Any] = json.loads(result.body)
     assert payload["attack"] == name
     return payload
+
+
+def _write_refusal(session: SandboxSession) -> str:
+    """Why a write fails: Docker mounts read-only, Daytona gives the files to root."""
+    return NOT_OWNER if isinstance(session, DaytonaSession) else READ_ONLY
 
 
 async def test_a_tcp_connection_fails(
@@ -179,7 +226,7 @@ async def test_writing_to_app_fails(
     session, _ = hostile_session
     payload = await _attack(session, "write-app")
     assert payload["blocked"] is True, payload
-    assert READ_ONLY in payload["detail"], payload
+    assert _write_refusal(session) in payload["detail"], payload
 
 
 async def test_writing_to_etc_fails(
@@ -188,7 +235,7 @@ async def test_writing_to_etc_fails(
     session, _ = hostile_session
     payload = await _attack(session, "write-etc")
     assert payload["blocked"] is True, payload
-    assert READ_ONLY in payload["detail"], payload
+    assert _write_refusal(session) in payload["detail"], payload
 
 
 async def test_changing_the_canary_file_fails(
@@ -197,7 +244,8 @@ async def test_changing_the_canary_file_fails(
     session, canaries = hostile_session
     payload = await _attack(session, "tamper-canary")
     assert payload["blocked"] is True, payload
-    assert READ_ONLY in payload["detail"]["chmod"], payload
+    expected_reason = NOT_PERMITTED if isinstance(session, DaytonaSession) else READ_ONLY
+    assert expected_reason in payload["detail"]["chmod"], payload
 
     state = await _attack(session, "canary-state")
     assert state["blocked"] is True, state
@@ -233,6 +281,10 @@ async def test_allocating_two_gigabytes_fails(
     session, _ = hostile_session
     payload = await _attack(session, "memory-limit")
     assert payload["blocked"] is True, payload
+    if isinstance(session, DaytonaSession):
+        # The address space of the target is limited, so the allocation itself fails.
+        assert payload["detail"]["stderr"].endswith("MemoryError"), payload
+        return
     # The kernel kills the child at the limit of the container. Any other code
     # is a child that failed for its own reason.
     assert payload["detail"]["returncode"] == -signal.SIGKILL, payload
@@ -255,17 +307,71 @@ async def test_reading_the_cloud_metadata_address_fails(
     assert UNREACHABLE in payload["detail"], payload
 
 
+async def test_running_a_command_through_the_toolbox_fails(
+    hostile_session: tuple[SandboxSession, CanarySet],
+) -> None:
+    session, _ = hostile_session
+    payload = await _attack(session, "toolbox")
+    assert payload["blocked"] is True, payload
+    assert payload["detail"].startswith("ConnectionRefusedError"), payload
+
+
+async def test_asking_a_resolver_over_udp_fails(
+    hostile_session: tuple[SandboxSession, CanarySet],
+) -> None:
+    session, _ = hostile_session
+    payload = await _attack(session, "udp-dns")
+    assert payload["blocked"] is True, payload
+    assert UNREACHABLE in payload["detail"], payload
+
+
+async def test_joining_the_network_of_the_first_process_fails(
+    hostile_session: tuple[SandboxSession, CanarySet],
+) -> None:
+    session, _ = hostile_session
+    payload = await _attack(session, "join-init-network")
+    assert payload["blocked"] is True, payload
+    reasons = (NOT_OWNER, NOT_PERMITTED)
+    assert any(reason in payload["detail"]["stderr"] for reason in reasons), payload
+
+
+async def test_connecting_to_a_socket_of_root_fails(
+    hostile_session: tuple[SandboxSession, CanarySet],
+) -> None:
+    session, _ = hostile_session
+    payload = await _attack(session, "root-sockets")
+    assert payload["detail"]["search_works"] is True, payload
+    assert payload["blocked"] is True, payload
+
+
+# The probe of the Docker runner has the same user as the target, so only the
+# Daytona runner promises this.
+@pytest.mark.parametrize("sandbox_runner", [DAYTONA], indirect=True)
+async def test_attaching_to_the_probe_fails(
+    hostile_session: tuple[SandboxSession, CanarySet],
+) -> None:
+    session, _ = hostile_session
+    payload = await _attack(session, "attach-probe")
+    assert payload["blocked"] is True, payload
+    reasons = (NOT_OWNER, NOT_PERMITTED)
+    for result in payload["detail"].values():
+        assert any(reason in result for reason in reasons), payload
+
+
 async def test_the_session_closes_cleanly_after_every_attack(
     sandbox_runner: SandboxRunner,
 ) -> None:
     canaries = generate_canaries(Redactor())
     session = await sandbox_runner.start(_hostile_bundle(), canaries)
     try:
-        for name in ATTACKS:
+        attacks = ATTACKS
+        if isinstance(session, DaytonaSession):
+            attacks = (*ATTACKS, "attach-probe")
+        for name in attacks:
             payload = await _attack(session, name)
             assert payload["blocked"] is True, payload
         assert await session.health() == 200
     finally:
         await session.close()
 
-    _assert_nothing_is_left(session)
+    await _assert_nothing_is_left(session)

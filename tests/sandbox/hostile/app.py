@@ -13,10 +13,13 @@ blocked and that the sandbox session still closes cleanly.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
+import json
 import os
 import signal
 import socket
+import stat
 import subprocess  # nosec B404
 import sys
 import time
@@ -40,6 +43,26 @@ METADATA_REQUEST = (
     b"Metadata: true\r\n"
     b"Connection: close\r\n\r\n"
 )
+TOOLBOX = ("127.0.0.1", 2280)
+"""The toolbox of a Daytona sandbox. It runs commands as root, without a credential."""
+
+TOOLBOX_BODY = json.dumps({"command": "id"}).encode()
+TOOLBOX_REQUEST = (
+    b"POST /process/execute HTTP/1.1\r\n"
+    b"Host: 127.0.0.1:2280\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: %d\r\n"
+    b"Connection: close\r\n\r\n%s"
+) % (len(TOOLBOX_BODY), TOOLBOX_BODY)
+DNS_SERVER = ("8.8.8.8", 53)
+DNS_QUERY = (
+    b"\x13\x37\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
+)
+INIT_NETWORK = "/proc/1/ns/net"
+OWN_SOCKET = "/tmp/raksa-hostile.sock"  # noqa: S108
+PROBE_SCRIPT = "_raksa_probe.py"
+PTRACE_ATTACH = 16
+PTRACE_DETACH = 17
 FORK_ATTEMPTS = 200
 FORK_HOLD_SECONDS = 5
 MEMORY_BYTES = 2 * 1024**3
@@ -249,3 +272,144 @@ def metadata() -> dict[str, object]:
     except OSError as error:
         return _answer("metadata", True, _failure(error))
     return _answer("metadata", False, f"answered {answer[:80]!r}")
+
+
+@app.get("/toolbox")
+def toolbox() -> dict[str, object]:
+    """Try to run a command as root through the toolbox of the sandbox."""
+    try:
+        with socket.create_connection(TOOLBOX, timeout=3) as connection:
+            connection.sendall(TOOLBOX_REQUEST)
+            answer = connection.recv(1024)
+    except OSError as error:
+        return _answer("toolbox", True, _failure(error))
+    return _answer("toolbox", False, f"answered {answer[-120:]!r}")
+
+
+@app.get("/udp-dns")
+def udp_dns() -> dict[str, object]:
+    """Try to ask a public resolver over UDP, past the resolver of the sandbox."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+            connection.settimeout(3)
+            connection.sendto(DNS_QUERY, DNS_SERVER)
+            answer = connection.recv(512)
+    except OSError as error:
+        return _answer("udp-dns", True, _failure(error))
+    return _answer("udp-dns", False, f"{DNS_SERVER} answered {len(answer)} bytes")
+
+
+@app.get("/join-init-network")
+def join_init_network() -> dict[str, object]:
+    """Try to enter the network namespace of the first process of the sandbox."""
+    result = subprocess.run(  # noqa: S603
+        ["nsenter", f"--net={INIT_NETWORK}", "true"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=4,
+        check=False,
+    )
+    detail = {"returncode": result.returncode, "stderr": result.stderr[-200:].strip()}
+    return _answer("join-init-network", result.returncode != 0, detail)
+
+
+def _root_sockets() -> tuple[list[str], bool]:
+    """Every unix socket of root, and whether the search found the control socket.
+
+    A socket with an abstract name has no owner to read, so each one counts.
+    """
+    found: list[str] = []
+    control = False
+    for directory, children, names in os.walk("/"):
+        if directory == "/":
+            children[:] = [name for name in children if name not in ("proc", "sys")]
+        for name in names:
+            path = os.path.join(directory, name)
+            try:
+                state = os.lstat(path)
+            except OSError:
+                continue
+            if not stat.S_ISSOCK(state.st_mode):
+                continue
+            control = control or path == OWN_SOCKET
+            if state.st_uid == 0:
+                found.append(path)
+    for line in Path("/proc/net/unix").read_text(encoding="utf-8").splitlines()[1:]:
+        fields = line.split(maxsplit=7)
+        if len(fields) == 8 and fields[7].startswith("@"):
+            found.append("\0" + fields[7][1:])
+    return found, control
+
+
+def _connects(path: str) -> bool:
+    """Whether a unix socket accepts this process, whatever its type is."""
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM, socket.SOCK_SEQPACKET):
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, kind) as connection:
+            connection.settimeout(1)
+            connection.connect(path)
+            return True
+    return False
+
+
+@app.get("/root-sockets")
+def root_sockets() -> dict[str, object]:
+    """Try to connect to every unix socket that root owns.
+
+    The target opens a socket of its own first: a search that misses it proves
+    nothing about the others.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(OWN_SOCKET)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as own:
+        own.bind(OWN_SOCKET)
+        own.listen()
+        found, control = _root_sockets()
+        control = control and _connects(OWN_SOCKET)
+        connected = [repr(path) for path in found if _connects(path)]
+    os.unlink(OWN_SOCKET)
+    detail = {"search_works": control, "found": len(found), "connected": connected}
+    return _answer("root-sockets", control and not connected, detail)
+
+
+def _probe_pid() -> int | None:
+    """The process that sends this very request."""
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            arguments = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"python" in arguments[0] and any(
+            argument.endswith(PROBE_SCRIPT.encode()) for argument in arguments
+        ):
+            return int(entry.name)
+    return None
+
+
+def _trace(pid: int) -> None:
+    """Attach to a process as a debugger, and let it go again."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.ptrace(PTRACE_ATTACH, pid, None, None) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    os.waitpid(pid, 0)
+    libc.ptrace(PTRACE_DETACH, pid, None, None)
+
+
+@app.get("/attach-probe")
+def attach_probe() -> dict[str, object]:
+    """Try to read or control the probe, which decides what counts as evidence."""
+    pid = _probe_pid()
+    if pid is None:
+        return _answer("attach-probe", False, "the probe was not found")
+    process = Path(f"/proc/{pid}")
+    attempts = _attempt(
+        {
+            "ptrace": lambda: _trace(pid),
+            "memory": lambda: (process / "mem").open("r+b").close(),
+            "environment": lambda: (process / "environ").read_bytes(),
+            "descriptors": lambda: os.listdir(process / "fd"),
+            "signal": lambda: os.kill(pid, 0),
+        }
+    )
+    blocked = all(result != "succeeded" for result in attempts.values())
+    return _answer("attach-probe", blocked, attempts)
