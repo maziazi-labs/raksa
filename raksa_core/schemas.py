@@ -8,7 +8,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ExecutionMode = Literal["LIVE_E2B_SANDBOX", "LIVE_DOCKER_SANDBOX", "DEGRADED_STATIC_ONLY"]
+ExecutionMode = Literal["LIVE_DOCKER_SANDBOX", "LIVE_DAYTONA_SANDBOX", "DEGRADED_STATIC_ONLY"]
 Verdict = Literal[
     "PASS_NO_EXPLOIT_CONFIRMED",
     "BLOCKED_EXPLOIT_CONFIRMED",
