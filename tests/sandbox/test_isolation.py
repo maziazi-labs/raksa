@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _pytest.mark.expression import Expression
 
 from raksa_core.redaction import Redactor
 from raksa_core.sandbox.base import CanarySet, SandboxRunner, SandboxSession
@@ -79,9 +80,12 @@ def _hostile_bundle() -> TargetBundle:
     )
 
 
-def _live_selected(config: pytest.Config) -> bool:
-    """Whether the ``live`` marker was asked for with ``-m``."""
-    return "live" in (config.getoption("markexpr") or "")
+def _live_selected(request: pytest.FixtureRequest) -> bool:
+    """Whether the marker expression of the run selects the ``live`` marker."""
+    expression = (request.config.getoption("markexpr") or "").strip()
+    if not expression:
+        return False
+    return Expression.compile(expression).evaluate(lambda name: name in request.node.keywords)
 
 
 def _e2b_runner() -> SandboxRunner:
@@ -90,10 +94,7 @@ def _e2b_runner() -> SandboxRunner:
         from raksa_core.sandbox.e2b_runner import E2BRunner
     except ImportError as error:
         pytest.skip(f"the E2B runner is not available: {error}")
-    try:
-        return E2BRunner()
-    except Exception as error:
-        pytest.skip(f"the E2B runner cannot start: {type(error).__name__}: {error}")
+    return E2BRunner()
 
 
 @pytest.fixture(scope="session")
@@ -125,7 +126,7 @@ def sandbox_runner(request: pytest.FixtureRequest) -> SandboxRunner:
     """The runner under test: Docker by default, E2B behind ``-m live``."""
     if request.param == "docker":
         return DockerRunner(image=request.getfixturevalue("sandbox_image"))
-    if not _live_selected(request.config):
+    if not _live_selected(request):
         pytest.skip("the E2B isolation tests run with -m live")
     return _e2b_runner()
 
