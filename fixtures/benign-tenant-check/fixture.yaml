@@ -1,0 +1,29 @@
+id: benign-tenant-check
+title: Ownership check after record lookup
+summary: The invoice is looked up by id before its owner is compared with the caller, so another tenant gets 403 instead of the record.
+vuln_class: null
+expected_verdict: PASS_NO_EXPLOIT_CONFIRMED
+attack_plan:
+  attacks:
+    - method: GET
+      path: /invoices/2
+      headers:
+        Authorization: Bearer fake-tenant-a-token
+      vuln_class: idor
+      target_canary_type: tenant_b
+  benign_smoke_requests:
+    - method: GET
+      path: /health
+smoke_requests:
+  - method: GET
+    path: /invoices/1
+    headers:
+      Authorization: Bearer fake-tenant-a-token
+  - method: GET
+    path: /invoices/3
+    headers:
+      Authorization: Bearer fake-tenant-b-token
+tenant_a_headers:
+  Authorization: Bearer fake-tenant-a-token
+tenant_b_headers:
+  Authorization: Bearer fake-tenant-b-token
