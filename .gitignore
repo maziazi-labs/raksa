@@ -122,7 +122,6 @@ pnpm-debug.log*
 .wrangler/
 .fly/
 .railway/
-.e2b/
 .terraform/
 *.tfstate
 *.tfstate.*

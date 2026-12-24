@@ -1,9 +1,9 @@
 # The packages the sandbox images provide.
 #
-# This is the one dependency list shared by the E2B template
-# (raksa_core/sandbox/e2b.Dockerfile) and the Docker sandbox image. The
+# This is the one dependency list shared by the Daytona snapshot
+# (raksa_core/sandbox/daytona.Dockerfile) and the Docker sandbox image. The
 # package names must equal SANDBOX_MODULES in raksa_core/recon/imports.py;
-# tests/unit/sandbox/test_e2b_template.py compares them.
+# tests/unit/sandbox/test_daytona_template.py compares them.
 #
 # Versions come from uv.lock. uv.lock has no sqlalchemy entry (the host
 # project does not depend on it), so sqlalchemy is pinned here directly.

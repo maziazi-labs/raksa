@@ -33,7 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Flow 2: the pre-merge gate.
-gate = ["aiosqlite>=0.22", "e2b>=2.6", "instructor>=1.13", "openai>=2.8"]
+gate = ["aiosqlite>=0.22", "daytona[v0-sdk]>=2.19,<3", "instructor>=1.13", "openai>=2.8"]
 # REST API and dashboard host.
 api = ["fastapi>=0.121", "uvicorn>=0.38"]
 

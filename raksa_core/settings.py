@@ -10,12 +10,12 @@ reports `LLM_PROVIDER_ERROR` or falls back to a cheaper runner.
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_serializer
+from pydantic import Field, SecretStr, field_serializer, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-SandboxPreference = Literal["auto", "e2b", "docker"]
+SandboxPreference = Literal["auto", "daytona", "docker"]
 
 #: What a secret looks like once it has been serialised. Never the real value.
 REDACTED = "**********"
@@ -39,6 +39,8 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="ignore",
         populate_by_name=True,
+        # An error of the whole object would print every value it was built from.
+        hide_input_in_errors=True,
     )
 
     # --- LLM provider -----------------------------------------------------
@@ -50,10 +52,11 @@ class Settings(BaseSettings):
     fallback_model: str = Field(default="", validation_alias="RAKSA_FALLBACK_MODEL")
 
     # --- Sandbox ----------------------------------------------------------
-    e2b_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="E2B_API_KEY")
+    daytona_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="DAYTONA_API_KEY")
     sandbox_preference: SandboxPreference = Field(
         default="auto", validation_alias="RAKSA_SANDBOX_PREFERENCE"
     )
+    public_demo: bool = Field(default=False, validation_alias="RAKSA_PUBLIC_DEMO")
 
     # --- Budget of one scan ----------------------------------------------
     total_scan_timeout_seconds: int = Field(
@@ -66,12 +69,22 @@ class Settings(BaseSettings):
     ledger_path: Path = Field(
         default=Path(".raksa/ledger.sqlite3"), validation_alias="RAKSA_LEDGER_PATH"
     )
+    ledger_ephemeral: bool = Field(default=False, validation_alias="RAKSA_LEDGER_EPHEMERAL")
     workspace_root: Path = Field(default=Path("."), validation_alias="RAKSA_WORKSPACE_ROOT")
 
     # --- Dashboard --------------------------------------------------------
     web_dist: Path = Field(default=DEFAULT_WEB_DIST, validation_alias="RAKSA_WEB_DIST")
 
-    @field_serializer("llm_api_key", "e2b_api_key", when_used="json")
+    @model_validator(mode="after")
+    def _the_public_demo_never_uses_docker(self) -> Self:
+        """Refuse to run the code of strangers on the host of the public demo."""
+        if self.public_demo and self.sandbox_preference == "docker":
+            raise ValueError(
+                "RAKSA_PUBLIC_DEMO=true cannot be combined with RAKSA_SANDBOX_PREFERENCE=docker"
+            )
+        return self
+
+    @field_serializer("llm_api_key", "daytona_api_key", when_used="json")
     def _mask_secret(self, value: SecretStr) -> str:
         """Keep the key out of every serialised settings object.
 

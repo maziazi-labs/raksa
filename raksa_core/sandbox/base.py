@@ -1,4 +1,4 @@
-"""The sandbox contract shared by the E2B and Docker runners."""
+"""The sandbox contract shared by the Docker and Daytona runners."""
 
 from collections.abc import Sequence
 from typing import Protocol
