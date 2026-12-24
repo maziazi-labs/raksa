@@ -1,4 +1,4 @@
-# The E2B sandbox template for Raksa.
+# The Daytona sandbox snapshot for Raksa.
 #
 # It holds Python 3.12, the allowlisted packages and the boot and probe
 # scripts. It holds no secret value and no target: the runner uploads the
@@ -6,9 +6,10 @@
 #
 # Build it from the repository root:
 #
-#   e2b template create raksa-sandbox \
-#     --path raksa_core/sandbox \
-#     --dockerfile e2b.Dockerfile
+#   uv run --env-file .env python -m raksa_core.sandbox.daytona_template
+#
+# Every byte of this file is part of the name of the snapshot
+# (raksa_core/sandbox/snapshot.py), so a change here needs a new build.
 #
 # The dependency list is raksa_core/sandbox/requirements.txt, the same list the
 # Docker sandbox image installs.
