@@ -191,9 +191,7 @@ def _patch_file(path: str, original: str, edits: list[tuple[int, SearchReplaceEd
             )
 
     lines = io.StringIO(body, newline="").readlines()
-    for span in reversed(spans):
-        lines[span.first : span.last + 1] = _replacement(lines, span)
-    patched = "".join(lines)
+    patched = "".join(_splice(lines, spans))
     _check_syntax(path, patched)
     return bom + patched
 
@@ -234,24 +232,36 @@ def _locate(redacted: str, index: int, edit: SearchReplaceEdit) -> tuple[int, in
     return redacted.count("\n", 0, start), redacted.count("\n", 0, end - 1)
 
 
-def _replacement(lines: list[str], span: _Span) -> list[str]:
-    """The new lines of an edit, with the line endings of the lines they replace.
+def _splice(lines: list[str], spans: list[_Span]) -> list[str]:
+    """The original lines with every span replaced. The spans are in order.
 
-    In a file that uses the lone carriage return, a blank line that is only a
-    newline would merge with a carriage return above it and disappear, so it
-    is written with both characters. A blank line outside the edit is never
-    rewritten: it can still merge when the lines above it are deleted.
+    The result is a new list, so an edit never moves the lines of the next one.
+
+    A new blank line that is only a newline would merge with a lone carriage
+    return above it and disappear, so it is written with both characters. A
+    blank line outside the edits is never rewritten: it can still merge when
+    the lines above it are deleted.
     """
+    patched: list[str] = []
+    cursor = 0
+    for span in spans:
+        patched += lines[cursor : span.first]
+        for line in _replacement(lines, span):
+            merges = line == "\n" and patched and patched[-1].endswith("\r")
+            patched.append("\r\n" if merges else line)
+        cursor = span.last + 1
+    return patched + lines[cursor:]
+
+
+def _replacement(lines: list[str], span: _Span) -> list[str]:
+    """The new lines of an edit, with the line endings of the lines they replace."""
     texts = [line.removesuffix("\n") for line in io.StringIO(_with_newlines(span.replace))]
     if not texts:
         return []
     last_ending = _ending(lines[span.last])
     # A last line without an ending says nothing about the file: ask the line above.
     ending = _ending(lines[span.first]) or (_ending(lines[span.first - 1]) if span.first else "\n")
-    new = [text + ending for text in texts[:-1]] + [texts[-1] + last_ending]
-    if any(line.endswith("\r") for line in lines):
-        return ["\r\n" if line == "\n" else line for line in new]
-    return new
+    return [text + ending for text in texts[:-1]] + [texts[-1] + last_ending]
 
 
 def _ending(line: str) -> str:

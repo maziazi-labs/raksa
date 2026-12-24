@@ -255,6 +255,12 @@ def test_a_blank_line_does_not_merge_when_the_line_above_is_deleted() -> None:
     assert io.StringIO(patched, newline=None).read() == "a = 1\n\nd = 1\n"
 
 
+def test_a_blank_line_that_cannot_merge_keeps_its_ending() -> None:
+    source = "a = 1\rb = 1\n\nc = 1\n"
+    assert _refused(source, ("b = 1\n\n", "b = 1\n\n")).code == "NO_CHANGE"
+    assert _patch(source, ("b = 1\n\nc = 1", "b = 1\n\nc = 2")) == "a = 1\rb = 1\n\nc = 2\n"
+
+
 def test_the_input_bundle_is_left_alone() -> None:
     bundle = TargetBundle(
         files={"app.py": "a = 1\n", "b.py": "b = 1\n"},
