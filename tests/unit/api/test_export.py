@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -121,12 +119,11 @@ def test_hostile_scan_id_is_not_put_in_the_filename() -> None:
     assert "X-Injected" not in response.headers
 
 
-def test_export_never_returns_a_header_injection_from_a_stored_scan_id() -> None:
-    hostile = "../evil"
-    scans: dict[str, Any] = {hostile: _scan(hostile)}
-    client = _client(FakeScans(scans))
+def test_single_segment_unsafe_id_is_rejected_by_the_handler() -> None:
+    hostile = "bad.id"
+    client = _client(FakeScans({hostile: _scan(hostile)}))
 
-    response = client.get(f"/api/v1/scans/{hostile.replace('/', '%2F')}/export?format=md")
+    response = client.get(_url(hostile, "md"))
 
     assert response.status_code == 404
     assert "content-disposition" not in response.headers

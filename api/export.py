@@ -24,7 +24,7 @@ def create_export_router() -> APIRouter:
     async def export_scan(
         scan_id: str,
         scans: Scans,
-        format: Annotated[Literal["md", "json"], Query()],
+        report_format: Annotated[Literal["md", "json"], Query(alias="format")],
     ) -> Response:
         # The id goes into a header, so reject anything that is not a plain token.
         if _SAFE_ID.fullmatch(scan_id) is None:
@@ -38,14 +38,14 @@ def create_export_router() -> APIRouter:
         redactor = Redactor()
         text = (
             render_markdown(scan, redactor=redactor)
-            if format == "md"
+            if report_format == "md"
             else render_json(scan, redactor=redactor)
         )
         return Response(
             content=text,
-            media_type=_MEDIA_TYPE[format],
+            media_type=_MEDIA_TYPE[report_format],
             headers={
-                "Content-Disposition": f'attachment; filename="raksa-{scan_id}.{format}"',
+                "Content-Disposition": (f'attachment; filename="raksa-{scan_id}.{report_format}"'),
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
             },
