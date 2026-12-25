@@ -36,10 +36,27 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Final
 
 from raksa_core.redaction import Redactor
+from raksa_core.sandbox._shared import (
+    APP_PATH,
+    BOOT_SCRIPT,
+    DEFAULT_BOOT_TIMEOUT,
+    HEALTH_PATH,
+    LABEL_KEY,
+    LABEL_SANDBOX,
+    POLL_INTERVAL,
+    PROBE_REQUEST_TIMEOUT,
+    PROBE_SCRIPT,
+    SEED_FILENAME,
+    boot_message,
+    env_file,
+    file_in,
+    first_line,
+    probe_message,
+)
 from raksa_core.sandbox.base import (
     CanarySet,
     ProbeResult,
@@ -47,28 +64,11 @@ from raksa_core.sandbox.base import (
     SandboxSession,
     SandboxUnavailableError,
 )
-from raksa_core.sandbox.canary import canary_env, canary_file
+from raksa_core.sandbox.canary import canary_file
 from raksa_core.schemas import ExecutionMode, HttpRequestSpec, TargetBundle
 
 DEFAULT_IMAGE: Final = "raksa-sandbox:local"
 """The image the runner starts. It is built from ``docker.Dockerfile``."""
-
-BOOT_SCRIPT: Final = "/opt/raksa/_raksa_boot.py"
-"""The boot script inside the image."""
-
-PROBE_SCRIPT: Final = "/opt/raksa/_raksa_probe.py"
-"""The probe script inside the image."""
-
-HEALTH_PATH: Final = "/__raksa_health"
-"""The health route of the harness.
-
-The boot script owns this path. It is written here as well because the boot
-script runs inside the image, where ``raksa_core`` does not exist, and the
-runner must not import it: the core package has to stay free of FastAPI.
-"""
-
-APP_PATH: Final = "/app"
-"""Where the bundle is mounted."""
 
 CANARY_PATH: Final = "/etc/raksa_canary.txt"
 """Where the canary file is mounted."""
@@ -86,38 +86,14 @@ TMPFS: Final = "/tmp:rw,noexec,nosuid,size=64m"  # noqa: S108  # nosec B108
 CONTAINER_USER: Final = "1000:1000"
 """The user of the target: it is never root."""
 
-LABEL_KEY: Final = "raksa"
-"""The label of every container of raksa."""
-
-LABEL_SANDBOX: Final = "raksa.sandbox"
-"""The label that names the sandbox of a container."""
-
-SEED_FILENAME: Final = "seed.py"
-"""The seed of the target.
-
-The boot script looks for the seed in the working directory of the process,
-and the working directory of the sandbox is ``/tmp``. The seed of the bundle
-is therefore mounted there, next to the target, and not inside the read-only
-``/app``.
-"""
-
 WORKDIR_ENV: Final = "RAKSA_SANDBOX_WORKDIR"
 """The directory the sandbox files live in, when it is set."""
-
-DEFAULT_BOOT_TIMEOUT: Final = 60.0
-"""How long the target has to answer on the health route."""
 
 DAEMON_TIMEOUT: Final = 30.0
 """How long a call to the Docker CLI may take."""
 
 EXEC_TIMEOUT: Final = 30.0
 """How long a probe inside the container may take, besides its own deadlines."""
-
-PROBE_REQUEST_TIMEOUT: Final = 5.0
-"""The deadline of one request of the probe."""
-
-POLL_INTERVAL: Final = 0.25
-"""How long the runner waits between two health checks."""
 
 REMOVE_TIMEOUT: Final = 10.0
 """How long the removal of a container may take."""
@@ -127,9 +103,6 @@ REMOVE_ATTEMPTS: Final = 6
 
 REMOVE_PAUSE: Final = 0.25
 """How long the removal waits between two attempts."""
-
-MESSAGE_LIMIT: Final = 200
-"""How much of a message of the target reaches the report."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +188,7 @@ class DockerRunner:
         code, _, err = await self._call("info", "--format", "{{.ServerVersion}}")
         if code != 0:
             raise SandboxUnavailableError(
-                f"the docker daemon does not answer: {_first_line(err) or 'no answer'}"
+                f"the docker daemon does not answer: {first_line(err) or 'no answer'}"
             )
 
     async def _ensure_image(self) -> None:
@@ -331,7 +304,7 @@ class DockerRunner:
         """Start the container of the sandbox."""
         code, _, err = await self._call(*self._run_arguments(container, workdir, bundle))
         if code != 0:
-            raise SandboxBootError(_first_line(err) or "the container of the sandbox did not start")
+            raise SandboxBootError(first_line(err) or "the container of the sandbox did not start")
 
     async def _exec(
         self,
@@ -367,7 +340,7 @@ class DockerRunner:
         """
         _, out, err = await self._call("logs", "--tail", "50", container)
         text = (out + b"\n" + err).decode("utf-8", errors="replace")
-        return SandboxBootError(redactor.redact(_boot_message(text)))
+        return SandboxBootError(redactor.redact(boot_message(text)))
 
     def _remove_container(self, container: str, *, late: bool = False) -> None:
         """Remove the container of the sandbox, by name and by label.
@@ -535,7 +508,7 @@ class DockerSession:
         )
         text = out.decode("utf-8", errors="replace")
         if code != 0:
-            raise SandboxBootError(self._redactor.redact(_probe_message(text, err)))
+            raise SandboxBootError(self._redactor.redact(probe_message(text, err)))
         try:
             document = json.loads(text)
         except json.JSONDecodeError:
@@ -584,7 +557,7 @@ def _write_workdir(
     of the host as something executable.
     """
     for name in bundle.files:
-        _file_in(base, name)
+        file_in(base, name)
     root = base / f"raksa-sandbox-{uuid.uuid4().hex}"
     root.mkdir(parents=True, exist_ok=False)
     try:
@@ -592,7 +565,7 @@ def _write_workdir(
         app = root / "app"
         app.mkdir()
         for name, content in bundle.files.items():
-            path = _file_in(app, name)
+            path = file_in(app, name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
             os.chmod(path, 0o644)
@@ -600,7 +573,7 @@ def _write_workdir(
         canary.write_text(canary_file(canaries).content, encoding="utf-8")
         os.chmod(canary, canary_file(canaries).mode)
         env = root / "canary.env"
-        env.write_text(_env_file(canaries), encoding="utf-8")
+        env.write_text(env_file(canaries), encoding="utf-8")
         os.chmod(env, 0o600)
         seed: Path | None = None
         if SEED_FILENAME in bundle.files:
@@ -611,83 +584,3 @@ def _write_workdir(
         shutil.rmtree(root, ignore_errors=True)
         raise
     return SandboxWorkdir(root=root, app=app, canary=canary, env=env, seed=seed)
-
-
-def _file_in(root: Path, name: str) -> Path:
-    """The path of one file of the bundle inside the mounted directory.
-
-    A name that leaves the directory is refused: the bundle is untrusted
-    input, and a file of the bundle never decides where it is written.
-    """
-    parts = PurePosixPath(name).parts
-    if not parts or PurePosixPath(name).is_absolute():
-        raise SandboxBootError(f"the bundle holds a file outside the target: {name!r}")
-    if any(part in ("..", "") for part in parts):
-        raise SandboxBootError(f"the bundle holds a file outside the target: {name!r}")
-    path = root.joinpath(*parts)
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise SandboxBootError(f"the bundle holds a file outside the target: {name!r}")
-    return path
-
-
-def _env_file(canaries: CanarySet) -> str:
-    """The environment file that carries the canary values.
-
-    The file is read by the Docker CLI, so the values never reach the
-    process list of the host. The values are hexadecimal, so no line of the
-    file can hold a second line.
-    """
-    lines = [f"{name}={value}" for name, value in sorted(canary_env(canaries).items())]
-    return "\n".join(lines) + "\n"
-
-
-def _first_line(text: bytes) -> str:
-    """The first line of the output of the Docker CLI."""
-    return _first_line_of(text.decode("utf-8", errors="replace"))
-
-
-def _first_line_of(text: str) -> str:
-    """The first line of a text, without the rest of it."""
-    for line in text.splitlines():
-        if line.strip():
-            return line.strip()[:MESSAGE_LIMIT]
-    return ""
-
-
-def _boot_message(text: str) -> str:
-    """The message of the boot script, or the last line it printed.
-
-    The boot script prints one JSON line with the type of the exception of the
-    target and a short message. Anything else is a line of a log of the
-    target.
-    """
-    for line in reversed(text.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{"):
-            continue
-        try:
-            document = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(document, dict) and "error" in document:
-            message = str(document.get("message") or document["error"])
-            return message[:MESSAGE_LIMIT]
-    return _first_line_of(text) or "the target did not start"
-
-
-def _probe_message(text: str, err: bytes) -> str:
-    """The message of a probe that failed."""
-    for line in reversed(text.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{"):
-            continue
-        try:
-            document = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(document, dict) and "error" in document:
-            error = document["error"]
-            if isinstance(error, dict):
-                return str(error.get("message") or error.get("type") or "the probe failed")
-            return str(error)
-    return _first_line(err) or "the probe of the sandbox failed"
