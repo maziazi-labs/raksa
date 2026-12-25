@@ -347,9 +347,6 @@ async def test_connecting_to_a_socket_of_root_fails(
     assert payload["blocked"] is True, payload
 
 
-# The probe of the Docker runner has the same user as the target, so only the
-# Daytona runner promises this.
-@pytest.mark.parametrize("sandbox_runner", [DAYTONA], indirect=True)
 async def test_attaching_to_the_probe_fails(
     hostile_session: tuple[SandboxSession, CanarySet],
 ) -> None:
@@ -367,10 +364,7 @@ async def test_the_session_closes_cleanly_after_every_attack(
     canaries = generate_canaries(Redactor())
     session = await sandbox_runner.start(_hostile_bundle(), canaries)
     try:
-        attacks = ATTACKS
-        if isinstance(session, DaytonaSession):
-            attacks = (*ATTACKS, "attach-probe")
-        for name in attacks:
+        for name in (*ATTACKS, "attach-probe"):
             payload = await _attack(session, name)
             assert payload["blocked"] is True, payload
         assert await session.health() == 200
