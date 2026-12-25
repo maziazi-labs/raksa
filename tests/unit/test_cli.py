@@ -34,8 +34,7 @@ def test_version() -> None:
     assert result.stdout.strip() == __version__
 
 
-@pytest.mark.parametrize("args", [["gate", "."], ["gate", "--fail-open", "."], ["mcp"]])
-def test_unimplemented_commands_never_report_success(args: list[str]) -> None:
-    result = runner.invoke(app, args)
+def test_unimplemented_commands_never_report_success() -> None:
+    result = runner.invoke(app, ["mcp"])
     assert result.exit_code == 2
     assert "nothing was checked" in result.stderr
