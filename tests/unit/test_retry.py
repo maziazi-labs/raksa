@@ -11,10 +11,11 @@ from __future__ import annotations
 from raksa_core.baseline import BaselineResult, PromotedSmoke
 from raksa_core.orchestrator import _feedback
 from raksa_core.redaction import Redactor
-from raksa_core.sandbox.base import ProbeResult
+from raksa_core.sandbox.base import CanarySet, ProbeResult, SandboxBootError, SandboxSession
 from raksa_core.schemas import (
     DualOracleResult,
     HttpRequestSpec,
+    TargetBundle,
 )
 from raksa_core.settings import Settings
 from tests.unit.test_orchestrator import (
@@ -138,3 +139,29 @@ def test_smoke_feedback_names_the_request_and_both_statuses() -> None:
     assert "GET /invoices/1" in feedback
     assert "expected" in feedback and "status 200" in feedback
     assert "actual" in feedback and "status 404" in feedback
+
+
+class _BootFailsOnSecondAttempt(FakeRunner):
+    """The first patched sandbox runs; the second one cannot start the target."""
+
+    async def start(self, bundle: TargetBundle, canaries: CanarySet) -> SandboxSession:
+        if len(self.sessions) == 2:
+            raise SandboxBootError("the patched application did not start")
+        return await super().start(bundle, canaries)
+
+
+async def test_the_failure_reason_belongs_to_the_best_diff() -> None:
+    events: list[str] = []
+    runner = _BootFailsOnSecondAttempt((VULNERABLE, VULNERABLE), events)
+
+    run = await gate(runner=runner, events=events, llm=FakeLLM([cosmetic(), fix()]))
+
+    response = run.response
+    assert response.verdict == "NEEDS_HUMAN_REVIEW"
+    assert response.unified_diff and "missing" in response.unified_diff
+    assert response.oracle_result is not None
+    assert response.oracle_result.canary_leaked
+    assert response.review_reason is not None
+    assert "exploit request 0 still reads a secret" in response.review_reason
+    assert "GET /invoices/2" in response.review_reason
+    assert "did not start" not in response.review_reason

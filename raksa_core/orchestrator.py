@@ -484,7 +484,7 @@ class _Scan:
         canaries: CanarySet,
     ) -> _Outcome:
         feedback: str | None = None
-        best: tuple[PatchResult, DualOracleResult] | None = None
+        best: tuple[PatchResult, DualOracleResult, str | None] | None = None
         attempts = 0
         previous: SandboxSession | None = session
         while self._budget.can_start_patch_attempt():
@@ -498,8 +498,6 @@ class _Scan:
                 patched, confirmed, baseline, canaries, previous, attempts
             )
             previous = None
-            if best is None or _passing_checks(oracle) >= _passing_checks(best[1]):
-                best = (patched, oracle)
             if patch_is_verified(oracle):
                 return _Outcome(
                     "PATCHED_VERIFIED",
@@ -510,6 +508,8 @@ class _Scan:
             feedback = _feedback(
                 oracle, observed, confirmed.exploits, baseline, self._owner_read, self._redactor
             )
+            if best is None or _passing_checks(oracle) >= _passing_checks(best[1]):
+                best = (patched, oracle, feedback)
         return await self._unverified(attempts, feedback, best)
 
     async def _propose(
@@ -608,11 +608,12 @@ class _Scan:
         self,
         attempts: int,
         feedback: str | None,
-        best: tuple[PatchResult, DualOracleResult] | None,
+        best: tuple[PatchResult, DualOracleResult, str | None] | None,
     ) -> _Outcome:
         """No attempt passed gate 2: leave the best diff for a human, marked unverified."""
         if self._traces["verification"].status == "PENDING":
             await self._skip("verification", "no patch reached verification")
+        detail = best[2] if best is not None else feedback
         out_of_time = (
             self._budget.patch_attempts_left > 0 and not self._budget.can_start_patch_attempt()
         )
@@ -621,14 +622,14 @@ class _Scan:
         elif out_of_time:
             reason = (
                 f"the time that was left could not finish another patch attempt after "
-                f"{attempts} attempt(s); the diff is unverified: {feedback}"
+                f"{attempts} attempt(s); the diff is unverified: {detail}"
             )
         else:
             reason = (
                 f"no patch passed verification after {attempts} attempt(s); "
-                f"the diff is unverified: {feedback}"
+                f"the diff is unverified: {detail}"
             )
-        patched, oracle = best if best is not None else (None, None)
+        patched, oracle, _ = best if best is not None else (None, None, None)
         return _Outcome(
             "NEEDS_HUMAN_REVIEW",
             review_reason=reason,
