@@ -109,10 +109,10 @@ The test repository
 calls the workflow from a pull request:
 
 - A vulnerable pull request turns the check red:
-  [run 51777161592](https://github.com/maziazi-labs/raksa-action-test/actions/runs/51777161592)
+  [run 51778892340](https://github.com/maziazi-labs/raksa-action-test/actions/runs/51778892340)
   (`PATCHED_VERIFIED`, exit code `1`).
 - A benign pull request turns the check green:
-  [run 51777168490](https://github.com/maziazi-labs/raksa-action-test/actions/runs/51777168490)
+  [run 51778635066](https://github.com/maziazi-labs/raksa-action-test/actions/runs/51778635066)
   (`PASS_NO_EXPLOIT_CONFIRMED`, exit code `0`).
 
 ## Troubleshooting
