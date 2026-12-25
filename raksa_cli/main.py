@@ -32,6 +32,7 @@ from raksa_core.ast_recon import scan_bundle
 from raksa_core.deps.manifest import ManifestError
 from raksa_core.fixtures import FIXTURE_FILENAME, FixtureError, FixtureSpec, load_fixture
 from raksa_core.gitdiff import GitDiffError, fill_changed_lines
+from raksa_core.ledger import LedgerError, verify_ledger
 from raksa_core.loader import LoaderError, load_config, load_target
 from raksa_core.logging import get_logger
 from raksa_core.redaction import Redactor
