@@ -1,6 +1,7 @@
 """The fixture picker: the built-in fixtures a visitor can scan with one click."""
 
 from pathlib import Path
+from threading import Lock
 
 from fastapi import APIRouter, HTTPException
 
@@ -22,26 +23,30 @@ def create_fixtures_router(fixtures_dir: Path | str = DEFAULT_FIXTURES_DIR) -> A
     """Build the router. The fixtures are read on the first request and kept after that."""
     router = APIRouter()
     cached: list[FixtureSummary] | None = None
+    lock = Lock()
 
     @router.get("/api/v1/fixtures")
     def get_fixtures() -> list[FixtureSummary]:
         nonlocal cached
-        if cached is None:
-            try:
-                fixtures = list_fixtures(fixtures_dir)
-            except FixtureError:
-                # The message names server paths; the client gets none of it.
-                raise HTTPException(status_code=503, detail="fixtures are unavailable") from None
-            cached = [
-                FixtureSummary(
-                    id=fixture.spec.id,
-                    title=fixture.spec.title,
-                    summary=fixture.spec.summary,
-                    vuln_class=fixture.spec.vuln_class,
-                    source=fixture.bundle.files[APP_FILENAME],
-                )
-                for fixture in fixtures
-            ]
+        with lock:
+            if cached is None:
+                try:
+                    fixtures = list_fixtures(fixtures_dir)
+                except FixtureError:
+                    # The message names server paths; the client gets none of it.
+                    raise HTTPException(
+                        status_code=503, detail="fixtures are unavailable"
+                    ) from None
+                cached = [
+                    FixtureSummary(
+                        id=fixture.spec.id,
+                        title=fixture.spec.title,
+                        summary=fixture.spec.summary,
+                        vuln_class=fixture.spec.vuln_class,
+                        source=fixture.bundle.files[APP_FILENAME],
+                    )
+                    for fixture in fixtures
+                ]
         return cached
 
     return router
