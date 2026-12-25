@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0](https://github.com/maziazi-labs/raksa/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### Features
+
+* **cli:** implement raksa gate ([#169](https://github.com/maziazi-labs/raksa/issues/169)) ([ff23585](https://github.com/maziazi-labs/raksa/commit/ff23585301a4d98a2145f9d1265a4d93cf0b32f3))
+* **core:** export the gate report as markdown and json ([#149](https://github.com/maziazi-labs/raksa/issues/149)) ([d654e8f](https://github.com/maziazi-labs/raksa/commit/d654e8f81a3958b20aa9f936ac996a5e6225b8d2))
+* **ledger:** store runs in an append-only sqlite ledger ([#147](https://github.com/maziazi-labs/raksa/issues/147)) ([7b3424f](https://github.com/maziazi-labs/raksa/commit/7b3424ffe04f8a183ae89b1cc398f9a75d1944c9))
+* **ledger:** verify the hash chain ([#168](https://github.com/maziazi-labs/raksa/issues/168)) ([018fc99](https://github.com/maziazi-labs/raksa/commit/018fc997fd37f4e078413d1c0b26ad263df1c20a))
+
 ## [0.5.0](https://github.com/maziazi-labs/raksa/compare/v0.4.0...v0.5.0) (2026-12-25)
 
 
