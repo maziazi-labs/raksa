@@ -37,6 +37,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -93,7 +95,7 @@ from raksa_core.seeding import plan_seeding
 from raksa_core.settings import Settings, get_settings
 from raksa_core.transcript import build_transcript
 from raksa_core.variants import build_variants
-from raksa_core.verifier import OwnerRead, patch_is_verified, verify_patch
+from raksa_core.verifier import HEALTH_OK, OwnerRead, patch_is_verified, verify_patch
 
 __all__ = ["StageCallback", "run_gate"]
 
@@ -116,6 +118,9 @@ MAX_EXPLOIT_TRANSCRIPTS: Final = 8
 
 MAX_BASELINE_TRANSCRIPTS: Final = 4
 """The most promoted benign requests that keep a transcript."""
+
+MAX_PATCH_ATTEMPTS: Final = 2
+"""The most patch attempts one scan may make, whatever the settings allow."""
 
 ALL_CLASSES: Final[frozenset[VulnClass]] = frozenset({"idor", "sqli", "cmdi", "path_traversal"})
 """Every class the pipeline attacks when recon flagged no sink at all."""
@@ -256,7 +261,12 @@ class _Scan:
         self._resource_ids = resource_ids
         self._smoke_requests = smoke_requests
         self._owner_read = owner_read
-        self._budget = ScanBudget.from_settings(settings, clock=clock)
+        # ponytail: two attempts is the contract of issue #58; raise the cap here
+        # when a later issue wants more retries from the settings.
+        capped = settings.model_copy(
+            update={"max_patch_attempts": min(MAX_PATCH_ATTEMPTS, settings.max_patch_attempts)}
+        )
+        self._budget = ScanBudget.from_settings(capped, clock=clock)
         self._redactor = Redactor()
         self._state = _State()
         self._traces: dict[StageName, StageTrace] = {
@@ -473,20 +483,23 @@ class _Scan:
         baseline: BaselineResult,
         canaries: CanarySet,
     ) -> _Outcome:
-        failure: str | None = None
-        last: tuple[PatchResult, DualOracleResult] | None = None
+        feedback: str | None = None
+        best: tuple[PatchResult, DualOracleResult] | None = None
         attempts = 0
         previous: SandboxSession | None = session
         while self._budget.can_start_patch_attempt():
             attempts = self._budget.record_patch_attempt()
-            proposed = await self._propose(static, confirmed, canaries, failure, attempts)
+            proposed = await self._propose(static, confirmed, canaries, feedback, attempts)
             if isinstance(proposed, str):
-                failure = proposed
+                feedback = proposed
                 continue
             patched, card = proposed
-            oracle = await self._verify(patched, confirmed, baseline, canaries, previous, attempts)
+            oracle, observed = await self._verify(
+                patched, confirmed, baseline, canaries, previous, attempts
+            )
             previous = None
-            last = (patched, oracle)
+            if best is None or _passing_checks(oracle) >= _passing_checks(best[1]):
+                best = (patched, oracle)
             if patch_is_verified(oracle):
                 return _Outcome(
                     "PATCHED_VERIFIED",
@@ -494,8 +507,10 @@ class _Scan:
                     impact_card=_with_proof(card, confirmed, oracle),
                     oracle_result=oracle,
                 )
-            failure = oracle.failure_reason or "the patch did not pass every check"
-        return await self._unverified(attempts, failure, last)
+            feedback = _feedback(
+                oracle, observed, confirmed.exploits, baseline, self._owner_read, self._redactor
+            )
+        return await self._unverified(attempts, feedback, best)
 
     async def _propose(
         self,
@@ -558,15 +573,16 @@ class _Scan:
         canaries: CanarySet,
         previous: SandboxSession | None,
         attempt: int,
-    ) -> DualOracleResult:
+    ) -> tuple[DualOracleResult, list[ProbeResult]]:
         runner = self._runner
         if runner is None:
             raise RuntimeError("a patch was verified before sandbox 1 started")
         await self._begin("verification", f"attempt {attempt}")
+        observed: list[ProbeResult] = []
         try:
             async with self._stage_time("verification"):
                 result = await verify_patch(
-                    runner,
+                    _ObservingRunner(runner, observed),
                     patched.bundle,
                     exploits=confirmed.exploits,
                     baseline=baseline,
@@ -586,22 +602,33 @@ class _Scan:
             "COMPLETED" if verified else "FAILED",
             f"attempt {attempt}" + ("" if verified else ": not verified"),
         )
-        return result
+        return result, observed
 
     async def _unverified(
         self,
         attempts: int,
-        failure: str | None,
-        last: tuple[PatchResult, DualOracleResult] | None,
+        feedback: str | None,
+        best: tuple[PatchResult, DualOracleResult] | None,
     ) -> _Outcome:
-        """No attempt passed gate 2: a human has to look."""
+        """No attempt passed gate 2: leave the best diff for a human, marked unverified."""
         if self._traces["verification"].status == "PENDING":
             await self._skip("verification", "no patch reached verification")
+        out_of_time = (
+            self._budget.patch_attempts_left > 0 and not self._budget.can_start_patch_attempt()
+        )
         if attempts == 0:
             reason = "the time or the budget that was left did not allow a patch attempt"
+        elif out_of_time:
+            reason = (
+                f"the time that was left could not finish another patch attempt after "
+                f"{attempts} attempt(s); the diff is unverified: {feedback}"
+            )
         else:
-            reason = f"no patch passed verification after {attempts} attempt(s): {failure}"
-        patched, oracle = last if last is not None else (None, None)
+            reason = (
+                f"no patch passed verification after {attempts} attempt(s); "
+                f"the diff is unverified: {feedback}"
+            )
+        patched, oracle = best if best is not None else (None, None)
         return _Outcome(
             "NEEDS_HUMAN_REVIEW",
             review_reason=reason,
@@ -855,3 +882,119 @@ def _with_proof(card: ImpactCard, confirmed: _Confirmed, oracle: DualOracleResul
     )
     summary = f"{card.sandbox_proof_summary} {claim}".strip()
     return card.model_copy(update={"sandbox_proof_summary": summary})
+
+
+class _ObservingRunner:
+    """Forward a runner to `verify_patch` and keep its probes for retry feedback."""
+
+    def __init__(self, runner: SandboxRunner, observed: list[ProbeResult]) -> None:
+        self._runner = runner
+        self._observed = observed
+
+    @property
+    def mode(self) -> ExecutionMode:
+        return self._runner.mode
+
+    async def start(self, bundle: TargetBundle, canaries: CanarySet) -> SandboxSession:
+        session = await self._runner.start(bundle, canaries)
+        return _ObservingSession(session, self._observed)
+
+
+class _ObservingSession:
+    """A sandbox session that records the responses of its probes, never their secrets."""
+
+    def __init__(self, session: SandboxSession, observed: list[ProbeResult]) -> None:
+        self._session = session
+        self._observed = observed
+
+    async def health(self) -> int:
+        return await self._session.health()
+
+    async def probe(self, requests: Sequence[HttpRequestSpec]) -> list[ProbeResult]:
+        results = await self._session.probe(requests)
+        self._observed.extend(results)
+        return results
+
+    async def close(self) -> None:
+        await self._session.close()
+
+
+def _passing_checks(oracle: DualOracleResult) -> int:
+    """How many of the four deterministic checks the patch passed."""
+    return sum(
+        (
+            oracle.boot_ok,
+            oracle.health_status == HEALTH_OK,
+            oracle.exploit_blocked,
+            oracle.smoke_tests_passed,
+        )
+    )
+
+
+def _feedback(
+    oracle: DualOracleResult,
+    observed: Sequence[ProbeResult],
+    exploits: Sequence[HttpAttackSpec],
+    baseline: BaselineResult,
+    owner_read: OwnerRead | None,
+    redactor: Redactor,
+) -> str:
+    """Concrete feedback for the next attempt: check, request, expected and actual status.
+
+    `observed` holds the responses of `verify_patch` in probe order: the promoted
+    smoke requests, the optional owner read, then the exploits. Only the request
+    line and the status are used, and the whole result goes through the redactor.
+    """
+    reason = oracle.failure_reason or "the patch did not pass every check"
+    attack_offset = len(baseline.requests) + (1 if owner_read is not None else 0)
+
+    exploit_match = re.search(r"exploit request (\d+)", reason)
+    smoke_match = re.search(r"benign request (\d+)", reason)
+    if exploit_match is not None:
+        index = int(exploit_match[1])
+        spec = exploits[index] if index < len(exploits) else None
+        position = attack_offset + index
+        response = observed[position] if position < len(observed) else None
+        request = _request_line(spec, redactor) if spec is not None else "the exploit request"
+        expected = "status < 500 and no captured canary"
+        actual = f"status {response.status}" if response is not None else "no response"
+        if "still reads a secret" in reason:
+            actual += " and a captured canary"
+    elif smoke_match is not None:
+        index = int(smoke_match[1])
+        response = observed[index] if index < len(observed) else None
+        source = response.request if response is not None else None
+        if source is None and index < len(baseline.requests):
+            source = baseline.requests[index]
+        request = _request_line(source, redactor) if source is not None else "the benign request"
+        before = baseline.responses[index].status if index < len(baseline.responses) else 200
+        expected = f"status {before} and the same JSON shape as before the patch"
+        actual = f"status {response.status}" if response is not None else "no response"
+    elif "health route" in reason:
+        request, expected, actual = "GET /health", "status 200", f"status {oracle.health_status}"
+    elif "owner" in reason and owner_read is not None:
+        position = len(baseline.requests)
+        response = observed[position] if position < len(observed) else None
+        request = _request_line(owner_read.request, redactor)
+        expected = "2xx with the owner's own secret"
+        actual = f"status {response.status}" if response is not None else "no response"
+    else:
+        request = "the patched application"
+        expected = "a healthy application with a stable benign baseline"
+        actual = reason
+
+    return redactor.redact(
+        f"failed check: {reason}; request: {request}; expected: {expected}; actual: {actual}"
+    )
+
+
+def _request_line(request: HttpRequestSpec | None, redactor: Redactor) -> str:
+    """The redacted method, path and query of a request, without its headers."""
+    if request is None:
+        return "the request"
+    line = f"{request.method} {request.path}"
+    if request.query:
+        line += "?" + "&".join(f"{key}={value}" for key, value in request.query.items())
+    if request.body is not None:
+        line += " " + json.dumps(request.body, sort_keys=True)
+    return redactor.redact(line)
