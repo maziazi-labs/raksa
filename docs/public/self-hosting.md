@@ -129,12 +129,13 @@ Install Ollama from its installer (or `brew install --cask ollama-app` on macOS)
 start it, and pull a model:
 
 ```bash
-ollama pull qwen2.5:3b
 ollama serve
+ollama pull qwen2.5:3b
 ```
 
-`ollama serve` listens on `127.0.0.1:11434` by default. A small model often
-answers with a malformed attack plan, which ends the run as
+`ollama serve` listens on `127.0.0.1:11434` by default and must be running
+before `ollama pull` on a Linux install without the desktop app. A small model
+often answers with a malformed attack plan, which ends the run as
 `LLM_PROVIDER_ERROR`; a larger model gives more usable plans. The sandbox is
 still the Docker one from Setup 1 unless `DAYTONA_API_KEY` is set.
 
