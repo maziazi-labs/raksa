@@ -189,16 +189,21 @@ class FakeLLM:
         *,
         plan: AttackPlan | None = None,
         fail: bool = False,
+        fail_times: int = 0,
         explode: bool = False,
     ) -> None:
         self.plan = plan or FIXTURE.spec.attack_plan
         self.proposals = list(proposals if proposals is not None else [fix()])
         self.fail = fail
+        self.fail_times = fail_times
         self.explode = explode
         self.prompts: list[str] = []
 
     async def complete(self, *, system: str, user: str, response_model: Any) -> Any:
         self.prompts.append(user)
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise LLMProviderError("the provider answered 503")
         if self.fail:
             raise LLMProviderError("every configured language model failed")
         if self.explode:
@@ -476,6 +481,18 @@ async def test_a_provider_that_fails_is_degraded_and_the_sandbox_closes() -> Non
     assert run.response.degraded_reason == "LLM_PROVIDER_ERROR"
     assert events == ["start:sandbox1", "close:sandbox1", "ledger"]
     assert statuses(run.response)["attack"] == "FAILED"
+
+
+async def test_a_provider_that_fails_once_is_tried_again() -> None:
+    run = await gate(llm=FakeLLM(fail_times=1))
+
+    assert run.response.verdict == "PATCHED_VERIFIED"
+
+
+async def test_a_provider_that_fails_twice_in_a_row_is_still_tried_again() -> None:
+    run = await gate(llm=FakeLLM(fail_times=2))
+
+    assert run.response.verdict == "PATCHED_VERIFIED"
 
 
 async def test_a_target_that_cannot_be_seeded_is_degraded_before_any_sandbox() -> None:

@@ -612,15 +612,22 @@ class _Scan:
     # --- budget, time and the model ------------------------------------------
 
     async def _llm_call[T](self, call: Callable[[], Awaitable[T]]) -> T:
-        """Count one call, and count a provider error or a success after it."""
-        self._budget.record_llm_call()
-        try:
-            result = await call()
-        except LLMProviderError:
-            self._budget.record_provider_error()
-            raise
-        self._budget.record_provider_success()
-        return result
+        """Run one model call, and run it again after a provider error.
+
+        Every try counts as an LLM call. A provider error is counted too, and
+        the budget ends the scan once the errors in a row reach its limit, so a
+        provider that fails once is no reason to give up and one that keeps
+        failing is.
+        """
+        while True:
+            self._budget.record_llm_call()
+            try:
+                result = await call()
+            except LLMProviderError:
+                self._budget.record_provider_error()
+                continue
+            self._budget.record_provider_success()
+            return result
 
     @contextlib.asynccontextmanager
     async def _stage_time(self, stage: StageName) -> AsyncIterator[None]:
