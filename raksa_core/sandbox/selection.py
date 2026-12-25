@@ -49,7 +49,8 @@ def select_runner(settings: Settings, docker_available: Callable[[], bool]) -> S
 
     `docker_available` is asked only when Docker could still be a candidate, so
     the public demo and a forced Daytona never touch the daemon. A check that
-    raises counts as "no daemon".
+    raises counts as "no daemon", and the reason says that it did not answer or
+    raised.
     """
     candidates: list[ExecutionMode] = []
     skipped: list[tuple[ExecutionMode, str]] = []
@@ -87,5 +88,5 @@ def _docker_refusal(settings: Settings, docker_available: Callable[[], bool]) ->
     except Exception:
         answers = False
     if not answers:
-        return "The Docker daemon does not answer."
+        return "The Docker daemon does not answer, or its check raised."
     return None

@@ -3,7 +3,7 @@
 import pytest
 from pydantic import SecretStr
 
-from raksa_core.sandbox.select import Selection, select_runner
+from raksa_core.sandbox.selection import Selection, select_runner
 from raksa_core.settings import SandboxPreference, Settings
 
 DAYTONA = "LIVE_DAYTONA_SANDBOX"
