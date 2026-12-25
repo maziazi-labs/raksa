@@ -3,6 +3,10 @@
 Each row stores one finished run as canonical JSON, the digest of the row before
 it and its own digest: `sha256(prev_hash + payload)`. The payload is the whole
 `ScanResponse` except `run_digest`, which cannot cover itself.
+
+`verify_ledger` recomputes the chain. Its limit: whoever can write the file can
+rebuild the whole chain, and the last runs can be cut off without a trace. A
+broken chain shows accidental or partial changes, not a determined owner.
 """
 
 from __future__ import annotations
@@ -13,16 +17,30 @@ import json
 import os
 import sqlite3
 import tempfile
+from collections.abc import Iterable
 from contextlib import closing, suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Protocol
-
-import aiosqlite
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from raksa_core.redaction import Redactor
 from raksa_core.schemas import ScanResponse
 
-__all__ = ["GENESIS_HASH", "LedgerStore", "SqliteLedgerStore", "canonical_json", "chain_digest"]
+if TYPE_CHECKING:
+    # Imported where it is used: `aiosqlite` belongs to the `gate` extra, and reading
+    # the chain with `verify_ledger` needs only the standard library.
+    import aiosqlite
+
+__all__ = [
+    "GENESIS_HASH",
+    "ChainReport",
+    "LedgerError",
+    "LedgerStore",
+    "SqliteLedgerStore",
+    "canonical_json",
+    "chain_digest",
+    "verify_ledger",
+]
 
 GENESIS_HASH: Final = "0" * 64
 
@@ -129,6 +147,8 @@ class SqliteLedgerStore:
 
     def _connect(self) -> aiosqlite.Connection:
         """Open the existing ledger. `mode=rw` keeps SQLite from creating the file."""
+        import aiosqlite
+
         return aiosqlite.connect(
             f"{self._path.as_uri()}?mode=rw",
             uri=True,
@@ -161,3 +181,78 @@ def _create_ledger(path: Path) -> None:
             os.link(name, path)
     finally:
         os.unlink(name)
+
+
+class LedgerError(Exception):
+    """The ledger cannot be read, so nothing could be checked."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChainReport:
+    """The result of `verify_ledger`: how many rows were intact and the first broken one."""
+
+    checked: int
+    """Rows that were intact, counted up to the first broken one."""
+    broken_seq: int | None = None
+    broken_scan_id: str | None = None
+    reason: str | None = None
+
+    @property
+    def intact(self) -> bool:
+        return self.broken_seq is None
+
+
+def verify_ledger(path: Path) -> ChainReport:
+    """Recompute the whole chain and name the first broken row.
+
+    A row is broken when its `prev_hash` is not the digest of the row before it
+    (a deleted or reordered row), when its digest does not match its payload (a
+    changed row), or when its payload is not the run named by its `scan_id`.
+
+    The limit: whoever can write the file can rebuild the whole chain, and cutting
+    off the newest runs leaves a shorter chain that is still valid. This shows
+    accidental or partial changes, not a determined owner. Raises `LedgerError`
+    when the file is missing or is not a ledger.
+    """
+    path = path.resolve()
+    if not path.is_file():
+        raise LedgerError(f"no ledger at {path}")
+    try:
+        # mode=ro: verification must never change the evidence it checks.
+        with closing(
+            sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS)
+        ) as db:
+            cursor = db.execute(
+                "SELECT seq, scan_id, prev_hash, run_digest, payload FROM runs ORDER BY seq"
+            )
+            return _walk_chain(cursor)
+    except sqlite3.Error as error:
+        raise LedgerError(f"cannot read the ledger at {path}: {error}") from error
+
+
+def _walk_chain(rows: Iterable[tuple[int, str, str, str, str]]) -> ChainReport:
+    previous = GENESIS_HASH
+    checked = 0
+    for seq, scan_id, prev_hash, digest, payload_json in rows:
+        reason = _row_problem(previous, scan_id, prev_hash, digest, payload_json)
+        if reason is not None:
+            return ChainReport(checked, seq, scan_id, reason)
+        previous = digest
+        checked += 1
+    return ChainReport(checked)
+
+
+def _row_problem(
+    previous: str, scan_id: str, prev_hash: str, digest: str, payload_json: str
+) -> str | None:
+    if prev_hash != previous:
+        return "prev_hash does not follow the row before it (a row was deleted or moved)"
+    if chain_digest(prev_hash, payload_json) != digest:
+        return "digest does not match the payload (the row was changed)"
+    try:
+        payload = json.loads(payload_json)
+    except ValueError:
+        return "payload is not JSON"
+    if not isinstance(payload, dict) or payload.get("scan_id") != scan_id:
+        return "payload belongs to a different scan_id"
+    return None
