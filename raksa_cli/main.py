@@ -13,7 +13,7 @@ import subprocess  # nosec B404
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
 
@@ -32,7 +32,6 @@ from raksa_core.ast_recon import scan_bundle
 from raksa_core.deps.manifest import ManifestError
 from raksa_core.fixtures import FIXTURE_FILENAME, FixtureError, FixtureSpec, load_fixture
 from raksa_core.gitdiff import GitDiffError, fill_changed_lines
-from raksa_core.llm_client import StructuredLLM
 from raksa_core.loader import LoaderError, load_config, load_target
 from raksa_core.logging import get_logger
 from raksa_core.redaction import Redactor
@@ -47,6 +46,9 @@ from raksa_core.schemas import (
 )
 from raksa_core.settings import Settings, get_settings
 from raksa_core.verifier import OwnerRead
+
+if TYPE_CHECKING:
+    from raksa_core.llm_client import StructuredLLM
 
 LOGGER = get_logger("core.recon")
 GATE_LOGGER = get_logger("cli.gate")
