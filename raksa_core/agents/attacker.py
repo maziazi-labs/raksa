@@ -55,15 +55,16 @@ async def generate_attack_plan(
     bundle: TargetBundle,
     recon: StaticScanResult,
     *,
+    redactor: Redactor,
     credentials: Mapping[str, str] | None = None,
     resource_ids: Sequence[str] = (),
     canary_file_path: str | None = None,
-    redactor: Redactor | None = None,
 ) -> AttackerResult:
     """Ask the model for an attack plan, then cut it to the limits.
 
-    `redactor` removes the secrets of the scan from the prompt, whatever the
-    source holds.
+    `redactor` is required: it removes the secrets of the scan, such as the
+    canary values and tenant B's credentials, from the prompt, whatever the
+    source holds. A caller cannot forget it.
 
     Raises `LLMProviderError` when the provider fails, and the error of the
     sanitizer when the source cannot be made safe to send.

@@ -97,7 +97,13 @@ def _four_handlers() -> tuple[TargetBundle, StaticScanResult]:
 async def _run(
     llm: FakeLLM, bundle: TargetBundle, recon: StaticScanResult, **kwargs: Any
 ) -> AttackerResult:
+    kwargs.setdefault("redactor", Redactor())
     return await generate_attack_plan(llm, bundle, recon, **kwargs)
+
+
+def test_the_agent_cannot_be_called_without_a_redactor() -> None:
+    with pytest.raises(TypeError):
+        generate_attack_plan(FakeLLM(), *_four_handlers())  # type: ignore[call-arg]
 
 
 # --- the prompt never holds a secret -----------------------------------------
