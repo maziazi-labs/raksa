@@ -61,7 +61,7 @@ the workflow.
 
 ## What the run does
 
-1. Checks out the repository with `fetch-depth: 0`, so `--git-diff` history exists.
+1. Checks out the repository, so `path` exists.
 2. Installs `raksa[gate,api]` from `maziazi-labs/raksa` at the resolved ref.
    `gate` brings the model client and the sandbox SDKs; `api` brings `fastapi`
    and `uvicorn`, which `raksa_core.errors` imports through `_raksa_boot`.
