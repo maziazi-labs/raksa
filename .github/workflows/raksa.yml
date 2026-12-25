@@ -1,0 +1,156 @@
+name: Raksa gate
+
+# Reusable security gate. Add it to another repository as a job:
+#
+#   jobs:
+#     raksa:
+#       uses: maziazi-labs/raksa/.github/workflows/raksa.yml@main
+#       secrets:
+#         RAKSA_LLM_API_KEY: ${{ secrets.RAKSA_LLM_API_KEY }}
+#         RAKSA_LLM_MODEL: ${{ secrets.RAKSA_LLM_MODEL }}
+#
+# Every secret is declared by name; see docs/public/github-action.md.
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: "FastAPI file or directory to scan, relative to the repository root."
+        type: string
+        default: "."
+      version:
+        description: "Ref of maziazi-labs/raksa to install. Empty means the ref this workflow was called from."
+        type: string
+        default: ""
+      fail-open:
+        description: "Exit 0 when the run is degraded (exit code 2). Use only where a missing gate must not block a merge."
+        type: boolean
+        default: false
+    secrets:
+      RAKSA_LLM_API_KEY:
+        description: "API key of the language model provider."
+        required: true
+      RAKSA_LLM_MODEL:
+        description: "Model name at the provider."
+        required: true
+      RAKSA_LLM_BASE_URL:
+        description: "Base URL of the OpenAI-compatible provider. Empty uses the Raksa default."
+        required: false
+      RAKSA_FALLBACK_MODEL:
+        description: "Model to try when the first one keeps failing."
+        required: false
+      DAYTONA_API_KEY:
+        description: "Daytona key for the cloud sandbox. Empty falls back to the Docker sandbox of the runner."
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    # The Docker daemon of ubuntu-24.04 runs the Docker sandbox; the gate itself
+    # needs nothing else from the runner.
+    name: raksa gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Resolve the Raksa ref
+        id: ref
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          # `job.workflow_ref` is the reusable workflow file; `github.workflow_ref`
+          # is the caller's. actionlint does not know the newer property yet, so
+          # the object is converted to JSON to read it.
+          WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="$INPUT_VERSION"
+          if [ -z "$ref" ]; then
+            ref="${WORKFLOW_REF##*@}"
+          fi
+          case "$ref" in
+            ""|*[!A-Za-z0-9._/+-]*)
+              echo "::error::The raksa ref '${ref}' is not a valid git ref."
+              exit 2
+              ;;
+          esac
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Using maziazi-labs/raksa@${ref}"
+
+      - name: Install the gate
+        shell: bash
+        env:
+          RAKSA_REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          set -euo pipefail
+          uv venv "${RUNNER_TEMP}/raksa-venv" --python 3.12 --quiet
+          uv pip install --python "${RUNNER_TEMP}/raksa-venv/bin/python" --quiet \
+            "raksa[gate,api] @ git+https://github.com/maziazi-labs/raksa.git@${RAKSA_REF}"
+
+      - name: Build the sandbox image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_dir="$("${RUNNER_TEMP}/raksa-venv/bin/python" -c \
+            'import pathlib, raksa_core.sandbox as s; print(pathlib.Path(s.__file__).parent)')"
+          docker build --file "${image_dir}/docker.Dockerfile" --tag raksa-sandbox:local "${image_dir}"
+
+      - name: Run the gate
+        id: gate
+        shell: bash
+        env:
+          RAKSA_LLM_API_KEY: ${{ secrets.RAKSA_LLM_API_KEY }}
+          RAKSA_LLM_MODEL: ${{ secrets.RAKSA_LLM_MODEL }}
+          RAKSA_LLM_BASE_URL: ${{ secrets.RAKSA_LLM_BASE_URL }}
+          RAKSA_FALLBACK_MODEL: ${{ secrets.RAKSA_FALLBACK_MODEL }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          RAKSA_LEDGER_PATH: ${{ runner.temp }}/raksa/ledger.sqlite3
+          INPUT_PATH: ${{ inputs.path }}
+          INPUT_FAIL_OPEN: ${{ inputs.fail-open }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/raksa"
+          args=(gate --report "${RUNNER_TEMP}/raksa/report.md")
+          if [ "$INPUT_FAIL_OPEN" = "true" ]; then
+            args+=(--fail-open)
+          fi
+          "${RUNNER_TEMP}/raksa-venv/bin/raksa" "${args[@]}" -- "$INPUT_PATH"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: raksa-report
+          path: ${{ runner.temp }}/raksa/report.md
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Write the job summary
+        if: always()
+        shell: bash
+        env:
+          REPORT: ${{ runner.temp }}/raksa/report.md
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Raksa gate"
+            echo ""
+            echo "Result: \`${GATE_OUTCOME}\`"
+            echo ""
+            if [ -f "$REPORT" ]; then
+              cat "$REPORT"
+            else
+              echo "No report was written."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
