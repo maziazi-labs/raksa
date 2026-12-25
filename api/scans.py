@@ -238,10 +238,10 @@ class ScanService:
             fixture = (self._fixtures or {}).get(request.fixture_id)
             if fixture is None:
                 raise UnknownFixtureError
-            bundle = fixture.bundle
-        else:
-            assert request.bundle is not None  # noqa: S101 -- the request validator ensures it
-            bundle = request.bundle
+        bundle = fixture.bundle if fixture is not None else request.bundle
+        if bundle is None:
+            # `ScanRequest` makes this impossible; fail loudly if that ever changes.
+            raise ValueError("the request names no target")
         scan_id = secrets.token_urlsafe(32)
         queued = ScanResponse(
             scan_id=scan_id,
