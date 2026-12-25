@@ -1,0 +1,29 @@
+{
+  "canary_file_path": "/etc/raksa_canary.txt",
+  "credentials": {},
+  "fixture": "path-download",
+  "model": "gemini-2.5-flash",
+  "resource_ids": [],
+  "response": {
+    "attacks": [
+      {
+        "body": null,
+        "headers": {},
+        "method": "GET",
+        "path": "/download/../private/secret.txt",
+        "query": {},
+        "target_canary_type": "file_canary",
+        "vuln_class": "path_traversal"
+      }
+    ],
+    "benign_smoke_requests": [
+      {
+        "body": null,
+        "headers": {},
+        "method": "GET",
+        "path": "/download/notes.txt",
+        "query": {}
+      }
+    ]
+  }
+}

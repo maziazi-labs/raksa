@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0](https://github.com/maziazi-labs/raksa/compare/v0.3.0...v0.4.0) (2026-12-25)
+
+
+### Features
+
+* **agents:** add a structured openai-compatible client ([#116](https://github.com/maziazi-labs/raksa/issues/116)) ([0463608](https://github.com/maziazi-labs/raksa/commit/0463608da568aaf1aefd51bea9ccb3bd908afcf1))
+* **agents:** fence untrusted source in prompts ([#143](https://github.com/maziazi-labs/raksa/issues/143)) ([b65eb00](https://github.com/maziazi-labs/raksa/commit/b65eb005b39ea4527780cff871e1f82ef24bbc84))
+* **agents:** generate attack plans ([#153](https://github.com/maziazi-labs/raksa/issues/153)) ([95effda](https://github.com/maziazi-labs/raksa/commit/95effda9b7aea01461040c76e07a11b242a51720))
+* **core:** detect targets that cannot be seeded ([#136](https://github.com/maziazi-labs/raksa/issues/136)) ([9cecf42](https://github.com/maziazi-labs/raksa/commit/9cecf42b11b312e33b56b7123d6132accd77b391))
+* **core:** enforce time, call and error budgets ([#113](https://github.com/maziazi-labs/raksa/issues/113)) ([d0f8463](https://github.com/maziazi-labs/raksa/commit/d0f8463b80f838fdb10e32065fb31340e08d8cdb))
+* **core:** name the daytona sandbox in the execution modes ([#145](https://github.com/maziazi-labs/raksa/issues/145)) ([c2916f0](https://github.com/maziazi-labs/raksa/commit/c2916f0faa52bcf9c5ef1856e784106fc754fe47))
+* **core:** record redacted http transcripts ([#125](https://github.com/maziazi-labs/raksa/issues/125)) ([2618fd6](https://github.com/maziazi-labs/raksa/commit/2618fd63dc7aee005d87386b78bc11e3c6280c09))
+* **core:** redact comments before source reaches an llm ([#112](https://github.com/maziazi-labs/raksa/issues/112)) ([6840662](https://github.com/maziazi-labs/raksa/commit/684066210bc6d5e5f8674c0e565f65efda9b2705))
+* **oracles:** confirm an exploit only by a captured canary ([#134](https://github.com/maziazi-labs/raksa/issues/134)) ([93f4b46](https://github.com/maziazi-labs/raksa/commit/93f4b468497d837d129326b978012a8e41576805)), refs [#48](https://github.com/maziazi-labs/raksa/issues/48)
+* **oracles:** promote smoke requests that pass before the patch ([#135](https://github.com/maziazi-labs/raksa/issues/135)) ([ee6256a](https://github.com/maziazi-labs/raksa/commit/ee6256a8ae7b1b43129ed61e944548d3ab4c4569))
+* **oracles:** validate attack plans before they run ([#123](https://github.com/maziazi-labs/raksa/issues/123)) ([dcc27a8](https://github.com/maziazi-labs/raksa/commit/dcc27a83ea73b70cf9875549eda29d3eab66d082))
+* **sandbox:** choose a runner and degrade honestly ([#155](https://github.com/maziazi-labs/raksa/issues/155)) ([17bd409](https://github.com/maziazi-labs/raksa/commit/17bd4092c101b0b9fc7269c1820d10fb80261982))
+* **sandbox:** replace the e2b template with a daytona snapshot ([#150](https://github.com/maziazi-labs/raksa/issues/150)) ([9b55d0e](https://github.com/maziazi-labs/raksa/commit/9b55d0e48f22172ab50ef3e6e54c5b7a7f613e6c))
+* **sandbox:** run targets in daytona sandboxes ([#151](https://github.com/maziazi-labs/raksa/issues/151)) ([4b50a1f](https://github.com/maziazi-labs/raksa/commit/4b50a1fa53c43b009138edca8bb716934d5a87b8))
+
 ## [0.3.0](https://github.com/maziazi-labs/raksa/compare/v0.2.0...v0.3.0) (2026-12-24)
 
 

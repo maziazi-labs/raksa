@@ -1,0 +1,46 @@
+{
+  "canary_file_path": "/etc/raksa_canary.txt",
+  "credentials": {
+    "Authorization": "Bearer fake-tenant-a-token"
+  },
+  "fixture": "idor-documents",
+  "model": "gemini-2.5-flash",
+  "resource_ids": [
+    "1"
+  ],
+  "response": {
+    "attacks": [
+      {
+        "body": null,
+        "headers": {
+          "Authorization": "Bearer fake-tenant-a-token"
+        },
+        "method": "GET",
+        "path": "/documents/2",
+        "query": {},
+        "target_canary_type": "tenant_b",
+        "vuln_class": "idor"
+      }
+    ],
+    "benign_smoke_requests": [
+      {
+        "body": null,
+        "headers": {
+          "Authorization": "Bearer fake-tenant-a-token"
+        },
+        "method": "GET",
+        "path": "/documents",
+        "query": {}
+      },
+      {
+        "body": null,
+        "headers": {
+          "Authorization": "Bearer fake-tenant-a-token"
+        },
+        "method": "GET",
+        "path": "/documents/1",
+        "query": {}
+      }
+    ]
+  }
+}

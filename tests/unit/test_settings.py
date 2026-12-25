@@ -57,7 +57,7 @@ def test_a_missing_key_is_not_an_error() -> None:
     settings = Settings(_env_file=None)
 
     assert settings.llm_api_key.get_secret_value() == ""
-    assert settings.e2b_api_key.get_secret_value() == ""
+    assert settings.daytona_api_key.get_secret_value() == ""
 
 
 def test_settings_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,7 +88,7 @@ def test_an_empty_variable_falls_back_to_the_default(monkeypatch: pytest.MonkeyP
 
 
 def test_repr_and_json_dump_never_show_the_key() -> None:
-    settings = Settings(_env_file=None, llm_api_key=A_KEY, e2b_api_key=A_KEY)
+    settings = Settings(_env_file=None, llm_api_key=A_KEY, daytona_api_key=A_KEY)
 
     assert A_KEY not in repr(settings)
     assert A_KEY not in settings.model_dump_json()
@@ -105,6 +105,53 @@ def test_the_key_stays_reachable_for_the_component_that_needs_it() -> None:
 def test_an_unknown_sandbox_preference_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, sandbox_preference="podman")
+
+
+def test_e2b_is_no_longer_a_sandbox_preference() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, sandbox_preference="e2b")
+
+
+def test_a_process_is_not_a_public_demo_unless_it_says_so() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.public_demo is False
+    assert settings.ledger_ephemeral is False
+
+
+def test_the_demo_flags_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAKSA_PUBLIC_DEMO", "true")
+    monkeypatch.setenv("RAKSA_LEDGER_EPHEMERAL", "true")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.public_demo is True
+    assert settings.ledger_ephemeral is True
+
+
+def test_the_public_demo_refuses_docker_and_never_shows_a_key() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Settings(
+            _env_file=None,
+            llm_api_key=A_KEY,
+            daytona_api_key=A_KEY,
+            public_demo=True,
+            sandbox_preference="docker",
+        )
+
+    message = str(caught.value)
+    assert "RAKSA_PUBLIC_DEMO" in message
+    assert A_KEY not in message
+    # pydantic shortens the input, so a leak would show only the start of a key.
+    assert A_KEY[:4] not in message
+    assert "input_value" not in message
+
+
+@pytest.mark.parametrize("preference", ["auto", "daytona"])
+def test_the_public_demo_accepts_every_other_preference(preference: str) -> None:
+    settings = Settings(_env_file=None, public_demo=True, sandbox_preference=preference)
+
+    assert settings.sandbox_preference == preference
 
 
 def test_get_settings_reads_the_environment_once(monkeypatch: pytest.MonkeyPatch) -> None:
