@@ -5,6 +5,7 @@ import { NETWORK_ERROR_MESSAGE } from "./client";
 import type { ScanResponse } from "./schema";
 import {
   MAX_BACKOFF_MS,
+  MAX_TIMER_MS,
   POLL_INTERVAL_MS,
   backoffMs,
   isTerminalStatus,
@@ -134,6 +135,29 @@ test("stops polling when a scan ends as FAILED", async () => {
 
   await advance(10 * POLL_INTERVAL_MS);
   expect(server.requests).toHaveLength(1);
+
+  unmount();
+});
+
+test("never schedules a Retry-After above the largest timer delay", async () => {
+  const server = fakeServer((_request, index) =>
+    index === 0
+      ? { status: 429, body: { detail: "slow down" }, headers: { "Retry-After": "999999999" } }
+      : { body: scan("COMPLETED") },
+  );
+
+  const { result, unmount } = renderHook(() => useScan("scan-1"));
+
+  await advance();
+  expect(server.requests).toHaveLength(1);
+  expect(result.current.error).toBe("Too many requests. Try again in 999999999 seconds.");
+
+  // setTimeout fires at once above 2^31-1 ms; the clamp keeps the timer waiting.
+  await advance(MAX_TIMER_MS - 1);
+  expect(server.requests).toHaveLength(1);
+  await advance(1);
+  expect(server.requests).toHaveLength(2);
+  expect(result.current.scan?.status).toBe("COMPLETED");
 
   unmount();
 });

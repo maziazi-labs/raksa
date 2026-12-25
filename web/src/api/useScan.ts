@@ -13,6 +13,8 @@ import type { ScanResponse, ScanStatus } from "./client";
 
 export const POLL_INTERVAL_MS = 1000;
 export const MAX_BACKOFF_MS = 30_000;
+/** The largest delay `setTimeout` accepts; a larger one fires immediately. */
+export const MAX_TIMER_MS = 2_147_483_647;
 
 const TERMINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["COMPLETED", "FAILED"]);
 
@@ -36,8 +38,10 @@ function retryDelay(caught: unknown, failures: number): number | null {
   if (!(caught instanceof ApiError)) return backoffMs(failures);
   if (!caught.retryable) return null;
   if (caught.retryAfterSeconds !== null) {
-    // Never retry sooner than the interval, even if the server says 0.
-    return Math.max(caught.retryAfterSeconds * 1000, POLL_INTERVAL_MS);
+    // Never retry sooner than the interval, even if the server says 0, and
+    // never schedule above the largest timer delay, which would fire at once.
+    const wait = caught.retryAfterSeconds * 1000;
+    return Math.min(Math.max(wait, POLL_INTERVAL_MS), MAX_TIMER_MS);
   }
   return backoffMs(failures);
 }
