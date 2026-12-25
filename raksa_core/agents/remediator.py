@@ -55,8 +55,11 @@ _VERIFICATION_CLAIM: Final = re.compile(
     | \b(?:verified|tested|validated|proven|proved)\s+(?:in|by|with|against|using)\s+
         (?:the\s+|a\s+|our\s+)?(?:new\s+)?sandbox\b
     | \bsandbox\s+(?:has\s+)?(?:verified|verifies|confirmed|confirms|proved|proves|
-        validated|validates|tested|tests)\b[^.!?\n]{0,40}?\b(?:fix|patch|change|edit)\b
-    | \b(?:passes|passed|pass)\s+(?:all\s+)?(?:of\s+)?(?:the\s+)?(?:tests|checks|smoke|oracle)\b
+        validated|validates|tested|tests)\s+(?:that\s+)?(?:the\s+|this\s+|our\s+)?
+        (?:fix|patch|patched\s+\w+|solution)\b
+    | \b(?:fix|patch|patched\s+\w+|solution)\s+(?:passes|passed)\s+(?:all\s+)?(?:of\s+)?
+        (?:the\s+)?(?:tests|checks|smoke|oracle)\b
+    | \ball\s+(?:the\s+)?(?:tests|checks)\s+pass(?:es|ed)?\b
     | \bverified\s+(?:fix|patch)\b
     """,
     re.IGNORECASE | re.VERBOSE,

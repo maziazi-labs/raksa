@@ -336,6 +336,8 @@ async def test_a_card_that_claims_a_verification_is_refused(text: str) -> None:
         "The route returns the same fields for a valid request.",
         "Anyone can test the endpoint with a browser.",
         "It was confirmed that the record of user B was returned.",
+        "The sandbox confirmed that the change of id leaked a record.",
+        "The request passed the checks of the route and read the record.",
         "The attacker can change the id until the record is confirmed as theirs.",
     ],
 )
