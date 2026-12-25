@@ -4,12 +4,24 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.limits import (
+    SECURITY_HEADERS,
+    DemoLimitsMiddleware,
+    LimitsConfig,
+    ReplayScanService,
+    SecurityHeadersMiddleware,
+    without_docker_runner,
+)
 from api.scans import ScanEngine, ScanService, build_engine, router
 from raksa_core import __version__
+from raksa_core.logging import get_logger
 from raksa_core.settings import Settings, get_settings
+
+LOGGER = get_logger("api.main")
 
 
 def create_app(
@@ -17,13 +29,29 @@ def create_app(
     settings: Settings | None = None,
     *,
     engine: ScanEngine | None = None,
+    limits: LimitsConfig | None = None,
 ) -> FastAPI:
-    """Build the API. `engine` replaces the model, runners and ledger, for tests."""
+    """Build the API. `engine` replaces the model, runners and ledger, for tests.
+
+    `limits` replaces the demo limits. Without it, the limits run exactly when
+    the settings mark this process as the public demo (`RAKSA_PUBLIC_DEMO=true`).
+    """
+    resolved = settings or get_settings()
+    limits_config = (
+        limits if limits is not None else (LimitsConfig() if resolved.public_demo else None)
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        resolved = settings or get_settings()
-        service = ScanService(resolved, engine or build_engine(resolved))
+        chosen = engine or build_engine(resolved)
+        if resolved.public_demo:
+            # The public demo never runs pasted code with Docker on the API host.
+            chosen = without_docker_runner(chosen)
+        service = (
+            ReplayScanService(resolved, chosen)
+            if limits_config is not None
+            else ScanService(resolved, chosen)
+        )
         await service.start()
         app.state.scans = service
         try:
@@ -32,15 +60,27 @@ def create_app(
             await service.stop()
 
     app = FastAPI(title="Raksa", version=__version__, lifespan=lifespan)
+    if limits_config is not None:
+        app.add_middleware(DemoLimitsMiddleware, config=limits_config)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(router)
 
     @app.get("/api/v1/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, _error: Exception) -> JSONResponse:
+        LOGGER.exception("unhandled error while serving %s", request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "internal server error"},
+            headers=dict(SECURITY_HEADERS),
+        )
+
     # The environment is read once in `Settings`; an empty variable falls back to the
     # default there, so it can never become Path("."), the working directory.
-    dist = web_dist or (settings or get_settings()).web_dist
+    dist = web_dist or resolved.web_dist
     if dist.is_dir():
         # Mounted last, so it never hides an API route.
         app.mount("/", StaticFiles(directory=dist, html=True), name="web")
