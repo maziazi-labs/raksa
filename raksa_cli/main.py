@@ -19,9 +19,11 @@ from raksa_core import __version__
 from raksa_core.ast_recon import check_dependencies as _check_dependencies
 from raksa_core.ast_recon import scan_bundle
 from raksa_core.deps.manifest import ManifestError
+from raksa_core.ledger import LedgerError, verify_ledger
 from raksa_core.loader import LoaderError, load_target
 from raksa_core.logging import get_logger
 from raksa_core.schemas import StaticScanResult
+from raksa_core.settings import get_settings
 
 LOGGER = get_logger("core.recon")
 
@@ -31,6 +33,9 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+ledger_app = typer.Typer(help="Inspect the audit ledger.", no_args_is_help=True)
+app.add_typer(ledger_app, name="ledger")
 
 
 class _TraceWatcher(logging.Handler):
@@ -169,6 +174,38 @@ def mcp(
     if not serve_stdio(root):
         typer.echo("raksa mcp stopped before any check ran: nothing was checked.", err=True)
         raise typer.Exit(DEGRADED)
+
+
+@ledger_app.command("verify")
+def ledger_verify(
+    path: Annotated[
+        Path | None,
+        typer.Option(help="Ledger file. Default: RAKSA_LEDGER_PATH or .raksa/ledger.sqlite3."),
+    ] = None,
+) -> None:
+    """Recompute the hash chain and name the first broken entry.
+
+    Exit 0 when intact, 1 when broken, 2 when the ledger cannot be read.
+
+    Limit: whoever can write the file can rebuild the whole chain, and cutting off
+    the newest runs leaves a valid chain. This shows accidental or partial
+    changes, not a determined owner.
+    """
+    target = path if path is not None else get_settings().ledger_path
+    try:
+        report = verify_ledger(target)
+    except LedgerError as error:
+        typer.echo(f"raksa ledger verify: {error}: nothing was checked.", err=True)
+        raise typer.Exit(DEGRADED) from None
+    if report.intact:
+        typer.echo(f"ledger intact: {report.checked} runs verified")
+        raise typer.Exit(PASS)
+    typer.echo(
+        f"ledger broken at entry {report.broken_seq} (scan_id {report.broken_scan_id}): "
+        f"{report.reason}; {report.checked} earlier runs verified",
+        err=True,
+    )
+    raise typer.Exit(BLOCK)
 
 
 if __name__ == "__main__":
