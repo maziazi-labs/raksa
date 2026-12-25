@@ -511,7 +511,7 @@ async def test_a_scan_that_runs_out_of_time_is_degraded() -> None:
     assert events[-2:] == ["close:sandbox1", "ledger"]
 
 
-async def test_a_scan_that_uses_every_llm_call_is_degraded() -> None:
+async def test_a_scan_that_uses_every_llm_call_keeps_the_confirmed_finding() -> None:
     settings = Settings(_env_file=None, max_llm_calls=1)
 
     run = await gate(settings=settings)

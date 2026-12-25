@@ -709,8 +709,15 @@ class _Scan:
         try:
             digest = await self._ledger.append(response)
         except Exception:
-            LOGGER.exception("the ledger could not be written")
+            error_id = uuid.uuid4().hex[:12]
+            LOGGER.exception("the ledger could not be written (id=%s)", error_id)
             await self._end("ledger", "FAILED", "the ledger could not be written")
+            if outcome.verdict == "PASS_NO_EXPLOIT_CONFIRMED":
+                outcome = _Outcome(
+                    None,
+                    status="FAILED",
+                    review_reason=f"the ledger could not be written (id {error_id})",
+                )
             return self._response(outcome, status="FAILED")
         await self._emit(self._traces["ledger"])
         return response.model_copy(update={"run_digest": digest})
