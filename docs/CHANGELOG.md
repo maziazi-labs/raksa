@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/maziazi-labs/raksa/compare/v0.4.0...v0.5.0) (2026-12-25)
+
+
+### Features
+
+* **agents:** propose patches as structured edits ([#158](https://github.com/maziazi-labs/raksa/issues/158)) ([0278a57](https://github.com/maziazi-labs/raksa/commit/0278a57e2bf7dec9bd01597d172f8f8cc5bd5923))
+* **core:** apply edits to the original source and build the diff ([#148](https://github.com/maziazi-labs/raksa/issues/148)) ([0790aea](https://github.com/maziazi-labs/raksa/commit/0790aead68b46e455e271fc7b48a9973359ab789))
+* **core:** map every failure to an honest degraded result ([#166](https://github.com/maziazi-labs/raksa/issues/166)) ([6a28b9d](https://github.com/maziazi-labs/raksa/commit/6a28b9d99907187f8d454b24a89971674a2eba8c))
+* **core:** retry a failed patch with feedback ([#165](https://github.com/maziazi-labs/raksa/issues/165)) ([5a4bca9](https://github.com/maziazi-labs/raksa/commit/5a4bca9facef2c5f80a9f38753067082eb3c06b3)), refs [#58](https://github.com/maziazi-labs/raksa/issues/58)
+* **core:** run the five-stage pipeline ([#164](https://github.com/maziazi-labs/raksa/issues/164)) ([ec651e3](https://github.com/maziazi-labs/raksa/commit/ec651e32cff1df1e7623511d8120866ca9c0b8b8)), refs [#57](https://github.com/maziazi-labs/raksa/issues/57)
+* **oracles:** check that benign requests still work ([#146](https://github.com/maziazi-labs/raksa/issues/146)) ([eca6622](https://github.com/maziazi-labs/raksa/commit/eca6622115c1f29fa8727bc8ba040af667f21e54))
+* **oracles:** reject patches that hide the canary instead of fixing the bug ([#157](https://github.com/maziazi-labs/raksa/issues/157)) ([afd022f](https://github.com/maziazi-labs/raksa/commit/afd022f33600c293d3a693201437b7dae68a4009))
+* **oracles:** replay payload variants after the patch ([#159](https://github.com/maziazi-labs/raksa/issues/159)) ([c6392ef](https://github.com/maziazi-labs/raksa/commit/c6392ef40af9c9d5787bf31f481dd4ad6aa3835d)), refs [#55](https://github.com/maziazi-labs/raksa/issues/55)
+* **oracles:** verify a patch in a fresh sandbox ([#163](https://github.com/maziazi-labs/raksa/issues/163)) ([47d1a7a](https://github.com/maziazi-labs/raksa/commit/47d1a7a9e1e3a4e59c66b7c302927489cb7d317a))
+
 ## [0.4.0](https://github.com/maziazi-labs/raksa/compare/v0.3.0...v0.4.0) (2026-12-25)
 
 
