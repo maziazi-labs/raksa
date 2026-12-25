@@ -9,6 +9,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from raksa_core import __version__
+from raksa_core.redaction import CANARY_CAPTURED, REDACTED, Redactor, encoded_forms
 from raksa_core.report import render_json, render_markdown
 from raksa_core.schemas import (
     DegradedReason,
@@ -458,6 +459,14 @@ SAFE_BLOCKS = {
 SAFE_INLINE = {"text", "softbreak", "code_inline", "strong_open", "strong_close"}
 
 
+def _markdown(scan: ScanResponse) -> str:
+    return render_markdown(scan, redactor=Redactor())
+
+
+def _json(scan: ScanResponse) -> str:
+    return render_json(scan, redactor=Redactor())
+
+
 def _parse(markdown: str) -> list[Token]:
     """Parse with a real CommonMark parser that lets HTML through."""
     return MarkdownIt("commonmark", {"html": True}).enable("table").parse(markdown)
@@ -517,18 +526,18 @@ def _hostile_scan(text: str) -> ScanResponse:
 
 @pytest.mark.parametrize("verdict", get_args(Verdict))
 def test_markdown_matches_the_stored_example(verdict: Verdict) -> None:
-    assert render_markdown(SCANS[verdict]) == EXAMPLES[verdict]
+    assert _markdown(SCANS[verdict]) == EXAMPLES[verdict]
 
 
 @pytest.mark.parametrize("verdict", get_args(Verdict))
 def test_json_is_the_scan_response(verdict: Verdict) -> None:
-    assert ScanResponse.model_validate_json(render_json(SCANS[verdict])) == SCANS[verdict]
+    assert ScanResponse.model_validate_json(_json(SCANS[verdict])) == SCANS[verdict]
 
 
 @pytest.mark.parametrize("reason", get_args(DegradedReason))
 def test_every_degraded_report_starts_with_its_reason(reason: DegradedReason) -> None:
     scan = SCANS["ERROR_DEGRADED"].model_copy(update={"degraded_reason": reason})
-    first_line = render_markdown(scan).splitlines()[0]
+    first_line = _markdown(scan).splitlines()[0]
     assert re.fullmatch(rf"# Degraded: [a-z][^`<\[]+ \({reason}\)", first_line)
 
 
@@ -537,7 +546,7 @@ def test_a_response_with_a_fence_and_an_image_link_stays_in_its_block() -> None:
     scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(
         update={"transcripts": [ATTACK.model_copy(update={"body": body})]}
     )
-    markdown = render_markdown(scan)
+    markdown = _markdown(scan)
     _assert_only_plain_structure(markdown)
     fences = [token.content for token in _parse(markdown) if token.type == "fence"]
     assert len(fences) == 2
@@ -549,22 +558,22 @@ def test_a_response_with_a_fence_and_an_image_link_stays_in_its_block() -> None:
     [HOSTILE, HOSTILE.replace("\n", "\r"), HOSTILE.replace("\n", "\r\n"), "`", " ", "", "`" * 40],
 )
 def test_no_field_can_add_structure_to_the_report(text: str) -> None:
-    markdown = render_markdown(_hostile_scan(text))
+    markdown = _markdown(_hostile_scan(text))
     _assert_only_plain_structure(markdown)
-    assert _headings(markdown) == _headings(render_markdown(_hostile_scan("plain")))
+    assert _headings(markdown) == _headings(_markdown(_hostile_scan("plain")))
 
 
 def test_a_header_cannot_fake_a_response() -> None:
     faked = ATTACK.model_copy(update={"headers": {"x": "1\n\nHTTP 200\nforged"}})
     scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(update={"transcripts": [faked]})
-    assert "x: 1\\n\\nHTTP 200\\nforged\n" in render_markdown(scan)
+    assert "x: 1\\n\\nHTTP 200\\nforged\n" in _markdown(scan)
 
 
 def test_a_request_line_cannot_fake_a_header() -> None:
     request = HttpRequestSpec(method="GET\nX-A: 1", path="/a\nX-B: 2")
     faked = ATTACK.model_copy(update={"request": request})
     scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(update={"transcripts": [faked]})
-    assert "\nGET\\nX-A: 1 /a\\nX-B: 2\n" in render_markdown(scan)
+    assert "\nGET\\nX-A: 1 /a\\nX-B: 2\n" in _markdown(scan)
 
 
 @pytest.mark.parametrize("text", ["`a", "a`", "`a`", "``", "a``b`"])
@@ -572,7 +581,7 @@ def test_a_code_span_keeps_backticks_at_its_edges(text: str) -> None:
     scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(update={"scan_id": text})
     spans = [
         child.content
-        for token in _parse(render_markdown(scan))
+        for token in _parse(_markdown(scan))
         for child in token.children or []
         if child.type == "code_inline"
     ]
@@ -582,7 +591,7 @@ def test_a_code_span_keeps_backticks_at_its_edges(text: str) -> None:
 def test_a_comparison_that_did_not_run_is_not_reported_as_passed() -> None:
     oracle = ORACLE.model_copy(update={"promoted_smoke_count": 0})
     scan = SCANS["PATCHED_VERIFIED"].model_copy(update={"oracle_result": oracle})
-    markdown = render_markdown(scan)
+    markdown = _markdown(scan)
     assert "- Normal requests still work: not checked (0 compared)\n" in markdown
     assert "- No normal request was compared, so the patch may break the app.\n" in markdown
     assert "were compared by shape" not in markdown
@@ -608,14 +617,14 @@ def test_invisible_characters_are_made_visible(char: str, shown: str) -> None:
     scan = SCANS["PATCHED_VERIFIED"].model_copy(
         update={"unified_diff": f"+a{char}b\n", "scan_id": f"a{char}b"}
     )
-    markdown = render_markdown(scan)
+    markdown = _markdown(scan)
     assert char not in markdown
     assert markdown.count(f"a{shown}b") == 2
 
 
 @pytest.mark.parametrize("status", ["QUEUED", "RUNNING", "FAILED"])
 def test_a_scan_without_a_verdict_is_never_shown_as_a_pass(status: Any) -> None:
-    markdown = render_markdown(ScanResponse(scan_id="scan-6", status=status))
+    markdown = _markdown(ScanResponse(scan_id="scan-6", status=status))
     assert markdown.startswith("# Raksa gate report: NO VERDICT\n")
     assert "This is not a pass." in markdown
     assert f"The scan status is {status}, not COMPLETED." in markdown
@@ -625,7 +634,7 @@ def test_a_scan_without_a_verdict_is_never_shown_as_a_pass(status: Any) -> None:
 
 def test_a_verdict_of_an_unfinished_scan_carries_a_warning() -> None:
     scan = SCANS["PASS_NO_EXPLOIT_CONFIRMED"].model_copy(update={"status": "RUNNING"})
-    assert "Do not use this report to approve a merge." in render_markdown(scan)
+    assert "Do not use this report to approve a merge." in _markdown(scan)
 
 
 def test_only_attacks_count_as_tested_classes() -> None:
@@ -633,11 +642,48 @@ def test_only_attacks_count_as_tested_classes() -> None:
     scan = SCANS["BLOCKED_EXPLOIT_CONFIRMED"].model_copy(
         update={"transcripts": [baseline, ATTACK, ATTACK]}
     )
-    assert "- Tested classes: `idor`\n" in render_markdown(scan)
+    assert "- Tested classes: `idor`\n" in _markdown(scan)
 
 
-@pytest.mark.parametrize("render", [render_markdown, render_json])
+@pytest.mark.parametrize("render", [_markdown, _json])
 def test_a_report_ends_with_one_newline(render: Callable[[ScanResponse], str]) -> None:
     text = render(SCANS["PATCHED_VERIFIED"])
     assert text.endswith("\n")
     assert not text.endswith("\n\n")
+
+
+CANARY = "0123456789abcdef0123456789abcdef"
+API_KEY = 'placeholder/value+not a "real" key'
+
+
+@pytest.mark.parametrize("render", [render_markdown, render_json])
+def test_no_known_secret_reaches_a_report(render: Callable[..., str]) -> None:
+    """A producer that forgot to redact does not leak: every field holds both secrets."""
+    redactor = Redactor({"tenant_b": CANARY}, secrets=[API_KEY])
+    for secret, marker in ((CANARY, CANARY_CAPTURED), (API_KEY, REDACTED)):
+        for form in encoded_forms(secret):
+            report = render(_hostile_scan(f"a {form} b"), redactor=redactor)
+            assert marker in report
+            for leaked in encoded_forms(secret):
+                assert leaked not in report
+
+
+def test_a_secret_that_escaping_would_change_is_redacted_first() -> None:
+    value = "first\u202esecond\nthird"
+    scan = SCANS["PATCHED_VERIFIED"].model_copy(update={"scan_id": value, "unified_diff": value})
+    report = render_markdown(scan, redactor=Redactor(secrets=[value]))
+    assert "first" not in report
+    assert "third" not in report
+
+
+def test_the_redacted_json_is_still_a_scan_response() -> None:
+    scan = SCANS["PATCHED_VERIFIED"].model_copy(update={"scan_id": CANARY})
+    report = render_json(scan, redactor=Redactor({"tenant_b": CANARY}))
+    expected = scan.model_copy(update={"scan_id": CANARY_CAPTURED})
+    assert ScanResponse.model_validate_json(report) == expected
+
+
+@pytest.mark.parametrize("render", [render_markdown, render_json])
+def test_a_report_cannot_be_made_without_a_redactor(render: Callable[..., str]) -> None:
+    with pytest.raises(TypeError, match="redactor"):
+        render(SCANS["PATCHED_VERIFIED"])

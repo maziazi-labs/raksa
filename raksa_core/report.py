@@ -8,8 +8,9 @@ appear only inside code spans and code fences whose delimiter is longer than any
 run of backticks in the text. Code is the one place where Markdown reads no link,
 image, HTML or mention, so nothing has to be escaped case by case.
 
-This module does not redact. The producers of a `ScanResponse` redact before they
-build it, and no secret value is known here.
+The producers of a `ScanResponse` redact before they build it. The report leaves the
+machine, so it redacts again, before any text is escaped: a producer that forgot cannot
+leak a value that the redactor knows. A secret that nobody registered is not found.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from raksa_core import __version__
+from raksa_core.redaction import Redactor
 from raksa_core.schemas import (
     DegradedReason,
     HttpRequestSpec,
@@ -101,13 +103,14 @@ _PHASE: Final[Mapping[TranscriptPhase, str]] = {
 }
 
 
-def render_json(scan: ScanResponse) -> str:
-    """The scan response as one JSON document."""
-    return scan.model_dump_json(indent=2) + "\n"
+def render_json(scan: ScanResponse, *, redactor: Redactor) -> str:
+    """The scan response as one JSON document, without the secrets of `redactor`."""
+    return _redacted(scan, redactor).model_dump_json(indent=2) + "\n"
 
 
-def render_markdown(scan: ScanResponse) -> str:
-    """The scan response as one Markdown document for a reviewer."""
+def render_markdown(scan: ScanResponse, *, redactor: Redactor) -> str:
+    """The scan response as one Markdown document, without the secrets of `redactor`."""
+    scan = _redacted(scan, redactor)
     before = [item for item in scan.transcripts if item.phase != "verify"]
     after = [item for item in scan.transcripts if item.phase == "verify"]
     blocks = [
@@ -133,6 +136,10 @@ def render_markdown(scan: ScanResponse) -> str:
         "This report can support change-management evidence. It is not a compliance certification.",
     ]
     return "\n\n".join(blocks) + "\n"
+
+
+def _redacted(scan: ScanResponse, redactor: Redactor) -> ScanResponse:
+    return ScanResponse.model_validate(redactor.redact_value(scan.model_dump()))
 
 
 # --- Sections ----------------------------------------------------------------
