@@ -184,6 +184,33 @@ def test_a_trusted_proxy_forwarded_for_selects_the_client(gate: FakeGate) -> Non
         )
 
 
+def test_an_ipv6_prefix_does_not_evade_the_custom_limit(gate: FakeGate) -> None:
+    app = make_app()
+    with TestClient(app, client=("127.0.0.1", 40000)) as client:
+        for index in range(CUSTOM_SCANS_PER_HOUR):
+            assert (
+                client.post(
+                    "/api/v1/scans",
+                    json={"bundle": BUNDLE},
+                    headers={"X-Forwarded-For": f"2001:db8:1:2::{index + 1}"},
+                ).status_code
+                == 202
+            )
+        same_prefix = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "2001:db8:1:2::ffff"},
+        )
+        other_prefix = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "2001:db8:1:3::1"},
+        )
+
+    assert same_prefix.status_code == 429
+    assert other_prefix.status_code == 202
+
+
 def test_the_fixture_limit_is_30_per_hour(gate: FakeGate) -> None:
     app = make_app()
     with TestClient(app, client=("203.0.113.30", 40000)) as client:

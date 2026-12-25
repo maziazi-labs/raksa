@@ -521,14 +521,24 @@ def _client_ip(scope: Scope, networks: tuple[_Network, ...]) -> str:
         if address is None:
             continue
         if not _is_network_member(address, networks):
-            return address.compressed
+            return _normalise(candidate)
     first = _address(chain[0])
-    return first.compressed if first is not None else _normalise(peer_host)
+    return _normalise(chain[0]) if first is not None else _normalise(peer_host)
 
 
 def _normalise(host: str) -> str:
+    """The rate-limit bucket of an address.
+
+    One IPv6 client usually controls a whole /64, so an IPv6 bucket is its /64
+    prefix: rotating the interface address inside the prefix must not buy a new
+    hourly allowance. An IPv4 address is its own bucket.
+    """
     address = _address(host)
-    return address.compressed if address is not None else host
+    if address is None:
+        return host
+    if isinstance(address, IPv6Address):
+        return IPv6Network((address, 64), strict=False).compressed
+    return address.compressed
 
 
 def _is_trusted(host: str, networks: tuple[_Network, ...]) -> bool:
