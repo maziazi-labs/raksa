@@ -21,8 +21,9 @@ The transitions:
 
 A stage that does not run is `SKIPPED` and stays in the trace. A check that
 did not run is never a pass: an unavailable sandbox, a provider that keeps
-failing and a scan that runs out of time are `ERROR_DEGRADED`. A failure of the
-pipeline itself is `FAILED` with no verdict.
+failing and a scan that runs out of time are `ERROR_DEGRADED`. A failure after
+a confirmed exploit keeps that finding as `NEEDS_HUMAN_REVIEW`. Any other
+unknown failure is `FAILED` with a logged id and no verdict.
 
 Every dependency is a parameter, so a test runs the whole pipeline with fakes.
 
@@ -53,7 +54,8 @@ from raksa_core.baseline import (
     cap_verdict,
     promote_smoke_requests,
 )
-from raksa_core.budget import Clock, ScanBudget, ScanBudgetError, ScanTimeoutError
+from raksa_core.budget import Clock, ScanBudget, ScanTimeoutError
+from raksa_core.errors import DegradedError, degraded_reason, review_reason
 from raksa_core.ledger import LedgerStore
 from raksa_core.llm_client import LLMProviderError, StructuredLLM
 from raksa_core.logging import get_logger, scan_context
@@ -121,15 +123,6 @@ ALL_CLASSES: Final[frozenset[VulnClass]] = frozenset({"idor", "sqli", "cmdi", "p
 """Every class the pipeline attacks when recon flagged no sink at all."""
 
 
-class _Degrade(Exception):
-    """The run cannot go on and reports `ERROR_DEGRADED` with this reason."""
-
-    def __init__(self, reason: DegradedReason, review_reason: str) -> None:
-        super().__init__(review_reason)
-        self.reason = reason
-        self.review_reason = review_reason
-
-
 @dataclass(slots=True)
 class _Outcome:
     """What the scan concluded, before the envelope is built."""
@@ -147,7 +140,7 @@ class _Outcome:
 class _State:
     """Everything the stages leave behind for the report."""
 
-    static_result: StaticScanResult | None = None
+    static_result: StaticScanResult = field(default_factory=StaticScanResult)
     transcripts: list[HttpTranscript] = field(default_factory=list)
     unresolved_sinks: list[SinkInfo] = field(default_factory=list)
     execution_mode: ExecutionMode | None = None
@@ -266,6 +259,8 @@ class _Scan:
         self._sessions: list[SandboxSession] = []
         self._runner: SandboxRunner | None = None
         self._testable: set[VulnClass] = set()
+        self._confirmed: _Confirmed | None = None
+        self._baseline: BaselineResult | None = None
 
     # --- the run ------------------------------------------------------------
 
@@ -273,22 +268,12 @@ class _Scan:
         """Run every stage, close every sandbox and write the ledger."""
         with scan_context(self._scan_id, "pipeline", redactor=self._redactor):
             try:
-                outcome = await self._execute()
-            except _Degrade as stop:
-                outcome = await self._degraded(stop.reason, stop.review_reason)
-            except ScanBudgetError as error:
-                outcome = await self._degraded(error.degraded_reason, _budget_reason(error))
-            except LLMProviderError:
-                outcome = await self._degraded(
-                    "LLM_PROVIDER_ERROR", "the language model provider failed"
-                )
-            except asyncio.CancelledError:
+                try:
+                    outcome = await self._execute()
+                except Exception as error:
+                    outcome = await self._handle_error(error)
+            finally:
                 await self._close_sessions()
-                raise
-            except Exception as error:
-                LOGGER.exception("the pipeline failed")
-                outcome = await self._failed(error)
-            await self._close_sessions()
             return await self._write_ledger(outcome)
 
     async def _execute(self) -> _Outcome:
@@ -335,7 +320,7 @@ class _Scan:
         if decision.degraded:
             for stage in ("attack", "remediation", "verification"):
                 await self._skip(stage, "the target cannot be seeded")
-            raise _Degrade(
+            raise DegradedError(
                 "UNSEEDABLE_DYNAMIC_CHECK", decision.reason or "the target cannot be seeded"
             )
         self._testable = set(decision.testable_classes)
@@ -354,13 +339,13 @@ class _Scan:
                 continue
             except SandboxBootError:
                 await self._stop_before_patch("the target did not start")
-                raise _Degrade("SANDBOX_BOOT_ERROR", "the target did not start") from None
+                raise DegradedError("SANDBOX_BOOT_ERROR", "the target did not start") from None
             self._sessions.append(session)
             self._runner = runner
             self._state.execution_mode = runner.mode
             return session
         await self._stop_before_patch("no sandbox is available")
-        raise _Degrade("SANDBOX_UNAVAILABLE", "no sandbox runner is available on this machine")
+        raise DegradedError("SANDBOX_UNAVAILABLE", "no sandbox runner is available on this machine")
 
     async def _stop_before_patch(self, detail: str) -> None:
         await self._end("attack", "FAILED", detail)
@@ -393,10 +378,12 @@ class _Scan:
             baseline = await promote_smoke_requests(
                 session, fixture_smoke_requests=self._smoke_requests, llm_smoke_requests=smoke
             )
+            self._baseline = baseline
             specs = _with_variants(attacks)
             responses = await _probe(session, specs)
 
         confirmed = _confirm(specs, responses, canaries, static.dangerous_sinks)
+        self._confirmed = confirmed
         self._state.unresolved_sinks = _merge_sinks(seeding_unresolved, result.unresolved_sinks)
         self._state.transcripts = self._transcripts(baseline, confirmed)
         completion = result.completion
@@ -577,7 +564,7 @@ class _Scan:
                 )
         except SandboxUnavailableError:
             await self._end("verification", "FAILED", "no sandbox is available")
-            raise _Degrade(
+            raise DegradedError(
                 "SANDBOX_UNAVAILABLE", "the sandbox for the patched target could not start"
             ) from None
         verified = patch_is_verified(result)
@@ -634,14 +621,36 @@ class _Scan:
 
     # --- outcomes ------------------------------------------------------------
 
-    async def _degraded(self, reason: DegradedReason, review_reason: str) -> _Outcome:
-        await self._close_open_stages("FAILED", review_reason)
-        return _Outcome("ERROR_DEGRADED", degraded_reason=reason, review_reason=review_reason)
-
-    async def _failed(self, error: Exception) -> _Outcome:
-        detail = f"{type(error).__name__}: {self._redactor.redact(str(error))[:200]}"
+    async def _handle_error(self, error: Exception) -> _Outcome:
+        """Map an internal exception to an honest outcome, keeping any finding."""
+        reason = degraded_reason(error)
+        if reason is None:
+            error_id = uuid.uuid4().hex[:12]
+            LOGGER.exception("the pipeline failed (id=%s)", error_id)
+            detail = f"an unexpected pipeline error (id {error_id})"
+            status: ScanStatus = "FAILED"
+        else:
+            detail = self._redactor.redact(
+                error.review_reason if isinstance(error, DegradedError) else review_reason(reason)
+            )
+            status = "COMPLETED"
+        if self._confirmed is not None and self._confirmed.proofs:
+            finding = (
+                f"{len(self._confirmed.proofs)} exploit request(s) captured a canary before "
+                f"the scan failed: {detail}"
+            )
+            await self._close_open_stages("FAILED", finding)
+            if self._baseline is not None:
+                with contextlib.suppress(Exception):
+                    self._state.transcripts = self._transcripts(self._baseline, self._confirmed)
+            return _Outcome("NEEDS_HUMAN_REVIEW", status=status, review_reason=finding)
         await self._close_open_stages("FAILED", detail)
-        return _Outcome(None, status="FAILED", review_reason=detail)
+        return _Outcome(
+            "ERROR_DEGRADED" if reason is not None else None,
+            status=status,
+            degraded_reason=reason,
+            review_reason=detail,
+        )
 
     async def _skip_patch_stages(self, detail: str) -> None:
         for stage in ("remediation", "verification"):
@@ -768,13 +777,6 @@ class _Scan:
 
 
 # --- helpers ---------------------------------------------------------------------
-
-
-def _budget_reason(error: ScanBudgetError) -> str:
-    """A fixed sentence for a budget limit: no provider text, no detail of the target."""
-    if error.degraded_reason == "LLM_PROVIDER_ERROR":
-        return "the language model provider kept failing"
-    return "the scan ran out of its time, its LLM calls or its patch attempts"
 
 
 def _log_drop(drop: DroppedRequest) -> None:

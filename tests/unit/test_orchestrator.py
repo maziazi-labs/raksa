@@ -516,8 +516,8 @@ async def test_a_scan_that_uses_every_llm_call_is_degraded() -> None:
 
     run = await gate(settings=settings)
 
-    assert run.response.degraded_reason == "SCAN_TIMEOUT"
-    assert run.response.verdict == "ERROR_DEGRADED"
+    assert run.response.degraded_reason is None, "the confirmed exploit is kept, not degraded"
+    assert run.response.verdict == "NEEDS_HUMAN_REVIEW"
 
 
 async def test_a_scan_with_no_patch_attempt_left_asks_for_a_human() -> None:
