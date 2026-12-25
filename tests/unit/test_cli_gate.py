@@ -28,6 +28,11 @@ from raksa_core.settings import Settings
 
 runner = CliRunner()
 
+requires_git = pytest.mark.skipif(
+    shutil.which("git") is None,
+    reason="git is not installed in the CI image",
+)
+
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "idor-invoice"
 SOURCE = "from fastapi import FastAPI\n\napp = FastAPI()\n"
 DIFF = (
@@ -318,6 +323,7 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+@requires_git
 def test_apply_applies_a_verified_patch_and_still_blocks(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
@@ -330,6 +336,7 @@ def test_apply_applies_a_verified_patch_and_still_blocks(
     assert "patch applied" in result.stderr
 
 
+@requires_git
 def test_apply_works_from_a_subdirectory_of_the_repository(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
@@ -347,6 +354,7 @@ def test_apply_works_from_a_subdirectory_of_the_repository(
     assert result.exit_code == 1
 
 
+@requires_git
 def test_apply_refuses_a_dirty_worktree_before_the_run(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
@@ -372,6 +380,7 @@ def test_apply_refuses_a_target_outside_git(
     assert gate.calls == []
 
 
+@requires_git
 def test_apply_does_nothing_without_a_verified_patch(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
@@ -384,6 +393,7 @@ def test_apply_does_nothing_without_a_verified_patch(
     assert "no verified patch" in result.stderr
 
 
+@requires_git
 def test_apply_leaves_the_tree_alone_when_the_patch_does_not_fit(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
