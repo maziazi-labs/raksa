@@ -81,7 +81,7 @@ testpaths = ["tests/unit"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers --strict-config"
+addopts = "-ra --strict-markers --strict-config --import-mode=importlib"
 markers = [
   "sandbox: needs a local Docker daemon",
   "live: calls a real LLM and a real sandbox; costs money",
