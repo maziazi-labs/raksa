@@ -234,13 +234,17 @@ Every run that did not return the verdict `fixture.yaml` declares, including deg
 ## Gate latency target
 
 Target: 15 to 30 seconds at the median, under 60 at p95. The live run above
-confirms it: `uv run --env-file .env pytest tests/e2e_eval -m live` with
-`gemini-2.5-flash` on all 14 fixtures (5 runs each) measured p50 **14.153 s**
-and p95 **25.376 s**. The published target stays as written.
+(`uv run --env-file .env pytest tests/e2e_eval -m live` with `gemini-2.5-flash`
+on all 14 fixtures, 5 runs each) measured p50 **14.153 s** — at or below the
+median target — and p95 **25.376 s** — under 60 s. The published target stays as
+written, and its before/after columns are unchanged because no pipeline change
+was made.
 
 Per-stage measurement came first, before changing `raksa_core/orchestrator.py`.
-A local Docker run of `idor-invoice` with the recorded LLM from
-`tests/sandbox/test_pipeline.py` (5 runs, median milliseconds) gave:
+The before/after table below is a separate offline measurement: a local Docker
+run of `idor-invoice` with the recorded LLM from `tests/sandbox/test_pipeline.py`
+(5 runs, median milliseconds). It does not use the live benchmark's command,
+model or fixture set; those are the live table above.
 
 | Stage | Before (ms) | After (ms) |
 | --- | ---: | ---: |
@@ -251,11 +255,11 @@ A local Docker run of `idor-invoice` with the recorded LLM from
 | total wall clock | 5149 | 5149 |
 
 No change to `raksa_core/orchestrator.py` was made: the numbers do not point to
-any of the candidate optimizations. Recon is 0.1% of wall-clock time, so
-overlapping it with sandbox boot cannot move the median. Sandbox 2 cannot be
-prepared during remediation because its patched bundle does not exist until the
-patch is proposed, and reusing sandbox 1 would weaken verification. Shortening
-prompts is outside the write scope of this issue. The live before/after table
-above is unchanged because the pipeline is unchanged; run the same command with
-the same model and fixtures after any future pipeline change to refresh both
-columns.
+any of the candidate optimizations. In this offline recorded-LLM run (which
+excludes real LLM latency), recon is 0.1% of wall-clock time, so overlapping it
+with sandbox boot cannot move the median. Sandbox 2 cannot be prepared during
+remediation because its patched bundle does not exist until the patch is
+proposed, and reusing sandbox 1 would weaken verification. Shortening prompts is
+outside the write scope of this issue. Run the same live command with the same
+model and fixtures after any future pipeline change to refresh the live
+before/after columns.
