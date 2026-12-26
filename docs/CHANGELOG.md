@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0](https://github.com/maziazi-labs/raksa/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **api:** download the gate report ([#176](https://github.com/maziazi-labs/raksa/issues/176)) ([3638714](https://github.com/maziazi-labs/raksa/commit/3638714261d5bf0f2028947188aaec573dc085a9))
+* **api:** list the built-in fixtures ([#160](https://github.com/maziazi-labs/raksa/issues/160)) ([7cebb18](https://github.com/maziazi-labs/raksa/commit/7cebb18d8aad570aef4e3304e749a25c43fcc9d2))
+* **api:** protect the public demo from abuse ([#178](https://github.com/maziazi-labs/raksa/issues/178)) ([0de8660](https://github.com/maziazi-labs/raksa/commit/0de8660d589ae3462e8c69bd2fced26af5971d0a))
+* **api:** start scans and report their progress ([#170](https://github.com/maziazi-labs/raksa/issues/170)) ([83ee50d](https://github.com/maziazi-labs/raksa/commit/83ee50dc722d85c40d2c5170df3b6d92aeac13d3))
+* **web:** add a typed api client and scan polling ([#177](https://github.com/maziazi-labs/raksa/issues/177)) ([89ae86e](https://github.com/maziazi-labs/raksa/commit/89ae86e595dc318075a4d7e7480c1ae152dc2cc5))
+* **web:** build the live trace panel ([#182](https://github.com/maziazi-labs/raksa/issues/182)) ([2f4bdea](https://github.com/maziazi-labs/raksa/commit/2f4bdeaf581fe5af37cf2c394f4ac423fc85bec1))
+* **web:** build the target panel ([#180](https://github.com/maziazi-labs/raksa/issues/180)) ([2e6b65f](https://github.com/maziazi-labs/raksa/commit/2e6b65f681cad8950181d2694edd51b08eeab5a7))
+* **web:** build the verdict panel ([#181](https://github.com/maziazi-labs/raksa/issues/181)) ([dca899e](https://github.com/maziazi-labs/raksa/commit/dca899e582a1d904daad11dcfba7cf92ac7eae26))
+* **web:** make the dashboard accessible and responsive ([#184](https://github.com/maziazi-labs/raksa/issues/184)) ([d4d64ca](https://github.com/maziazi-labs/raksa/commit/d4d64cae7d99cc7319a5f67d07ded1c3da01c271))
+
+
+### Bug Fixes
+
+* **ci:** import sandbox helpers by package path ([#179](https://github.com/maziazi-labs/raksa/issues/179)) ([00d924b](https://github.com/maziazi-labs/raksa/commit/00d924b05b29cacd64de58b494a9601bbf390dc3))
+
 ## [0.6.0](https://github.com/maziazi-labs/raksa/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
