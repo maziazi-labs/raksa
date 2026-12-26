@@ -24,7 +24,9 @@ from raksa_core.redaction import Redactor
 from raksa_core.sandbox.base import SandboxBootError, SandboxUnavailableError
 from raksa_core.sandbox.canary import generate_canaries
 from raksa_core.sandbox.docker_runner import (
+    CONTAINER_USER,
     DEFAULT_IMAGE,
+    PROBE_USER,
     DockerRunner,
     DockerSession,
     _write_workdir,
@@ -179,6 +181,55 @@ async def test_a_probe_reaches_the_target(session: DockerSession) -> None:
     assert len(results) == 1
     assert results[0].status == 200
     assert "tenant" in results[0].body
+
+
+async def test_the_probe_runs_under_its_own_user(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe decides what counts as evidence, so the target must not share its UID."""
+    recorded: list[tuple[str, ...]] = []
+    original = runner._call
+
+    async def recording(*arguments: str, **kwargs: object):
+        if arguments and arguments[0] == "exec":
+            recorded.append(arguments)
+        return await original(*arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "_call", recording)
+    running = await runner.start(_bundle(), generate_canaries(Redactor()))
+    try:
+        await running.probe([HttpRequestSpec(method="GET", path="/echo")])
+    finally:
+        await running.close()
+    assert PROBE_USER == "65534:65534"
+    assert PROBE_USER != CONTAINER_USER
+    assert recorded, "no probe was recorded"
+    for arguments in recorded:
+        assert arguments[1:3] == ("--user", PROBE_USER), arguments
+
+
+async def test_the_probe_user_reads_the_probe_and_runs_the_interpreter(
+    session: DockerSession,
+) -> None:
+    listed = _docker(
+        "exec",
+        "--user",
+        PROBE_USER,
+        session.container,
+        "python",
+        "-I",
+        "-c",
+        "import os; print(os.getuid(), os.access('/opt/raksa/_raksa_probe.py', os.R_OK))",
+    )
+    assert listed.returncode == 0, listed.stderr
+    assert listed.stdout.split() == ["65534", "True"]
+
+
+async def test_the_target_does_not_run_as_the_probe_user(session: DockerSession) -> None:
+    shown = _docker("exec", session.container, "id", "-u")
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout.strip() == CONTAINER_USER.split(":")[0]
 
 
 async def test_the_target_reads_the_canary_values(

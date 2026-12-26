@@ -86,6 +86,14 @@ TMPFS: Final = "/tmp:rw,noexec,nosuid,size=64m"  # noqa: S108  # nosec B108
 CONTAINER_USER: Final = "1000:1000"
 """The user of the target: it is never root."""
 
+PROBE_USER: Final = "65534:65534"
+"""The user of the probe: it is not the user of the target.
+
+A probe with the UID of the target could be attached to, read or changed by
+a hostile target, and the probe decides what counts as evidence. The user
+``nobody`` needs no entry in the image: `docker exec --user` takes the numbers.
+"""
+
 WORKDIR_ENV: Final = "RAKSA_SANDBOX_WORKDIR"
 """The directory the sandbox files live in, when it is set."""
 
@@ -314,8 +322,8 @@ class DockerRunner:
         stdin: bytes | None = None,
         deadline: float = EXEC_TIMEOUT,
     ) -> tuple[int, bytes, bytes]:
-        """Run a command inside the container of the sandbox."""
-        arguments = ["exec"]
+        """Run a command inside the container of the sandbox, as `PROBE_USER`."""
+        arguments = ["exec", "--user", PROBE_USER]
         if stdin is not None:
             arguments.append("-i")
         arguments.extend([container, *command])
@@ -502,7 +510,9 @@ class DockerSession:
         deadline = max(EXEC_TIMEOUT, PROBE_REQUEST_TIMEOUT * len(requests) + 15.0)
         code, out, err = await self._runner._exec(
             self._container,
-            ["python", PROBE_SCRIPT],
+            # `-I` ignores PYTHONPATH (the bundle) and the working directory, so
+            # a file of the target never shadows a module the probe imports.
+            ["python", "-I", PROBE_SCRIPT],
             stdin=payload,
             deadline=deadline,
         )
