@@ -19,6 +19,7 @@ from api.limits import (
 from api.scans import ScanEngine, ScanService, build_engine, router
 from raksa_core import __version__
 from raksa_core.logging import get_logger
+from raksa_core.sandbox.labels import ISOLATION_LABELS
 from raksa_core.settings import Settings, get_settings
 
 LOGGER = get_logger("api.main")
@@ -66,8 +67,13 @@ def create_app(
     app.include_router(router)
 
     @app.get("/api/v1/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    async def health() -> dict[str, str | dict[str, str]]:
+        return {
+            "status": "ok",
+            "version": __version__,
+            "ledger": "ephemeral" if resolved.ledger_ephemeral else "persistent",
+            "execution_modes": {str(mode): label for mode, label in ISOLATION_LABELS.items()},
+        }
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, _error: Exception) -> JSONResponse:

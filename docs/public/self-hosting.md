@@ -112,11 +112,25 @@ Or as the single image the repository ships:
 docker build -t raksa . && docker run --rm -p 8080:8080 raksa
 ```
 
-`GET /api/v1/health` answers `{"status":"ok","version":"..."}`. The ledger of
-finished runs is stored at `RAKSA_LEDGER_PATH` (`.raksa/ledger.sqlite3` by
-default). In the image the working directory is owned by root while the process
-runs as user `raksa`, so `raksa gate` inside the container needs a writable
-`RAKSA_LEDGER_PATH`; mount a volume there to keep the ledger across restarts.
+`GET /api/v1/health` answers
+`{"status":"ok","version":"...","ledger":"persistent"|"ephemeral","execution_modes":{...}}`:
+`ledger` comes from `RAKSA_LEDGER_EPHEMERAL`, and `execution_modes` maps every
+execution mode to the isolation sentence of `raksa_core/sandbox/labels.py`. The
+ledger of finished runs is stored at `RAKSA_LEDGER_PATH` (`.raksa/ledger.sqlite3`
+by default). In the image the working directory is owned by root while the
+process runs as user `raksa`, so `raksa gate` inside the container needs a
+writable `RAKSA_LEDGER_PATH`; mount a volume there to keep the ledger across
+restarts:
+
+```bash
+docker run --rm -p 8080:8080 \
+  -v raksa-ledger:/data -e RAKSA_LEDGER_PATH=/data/ledger.sqlite3 raksa
+```
+
+Without a volume the ledger lives in the container's filesystem and is lost on
+restart. A self-hoster who does not need history can instead set
+`RAKSA_LEDGER_EPHEMERAL=true`, which puts the ledger in a temporary directory
+removed when the run ends; `/api/v1/health` then reports `"ledger": "ephemeral"`.
 
 ## Setup 2: Local LLM with Ollama
 
@@ -211,6 +225,67 @@ uv run raksa gate fixtures/idor-invoice
 stderr names the runners that were not used and why, for example
 `raksa gate: sandbox LIVE_DOCKER_SANDBOX not used: ...`. A successful run
 reports `Execution mode: LIVE_DAYTONA_SANDBOX`.
+
+## The public demo on Render
+
+Judges open a public URL without an account, so the demo runs on a Render free
+web service. The service uses the Docker runtime, builds from `./Dockerfile`,
+has auto-deploy off (only the release workflow deploys), and sets its health
+check path to `/api/v1/health`.
+
+Why Render over the other no-card options, checked against vendor documentation
+on 2026-12-26. No cold-start latency number is listed here: Raksa has not
+measured one, and a cold-start request is reported apart from the latency target.
+
+| Host | Cold start | Persistent disk | Price | Card required | Source (checked) |
+| --- | --- | --- | --- | --- | --- |
+| Render Free web service | Spins down after 15 minutes without inbound traffic and spins back up on the next HTTP request | No: free services cannot attach a persistent disk; local files are lost on spin-down or redeploy | $0 for the free instance; 750 free instance-hours per workspace per month | No | [render.com/docs/free](https://render.com/docs/free) (2026-12-26) |
+| Fly.io Free plan | Machines can auto-stop when idle and restart on request | Yes: volumes give persistent data ($0.15/GB/month, up to 5 GB on Free) | $0/month with $5 of monthly usage credit; a running shared-cpu-1x 256 MB machine costs $2.19 per 30 days | Yes for ongoing free credit ($1 one-time credit without a card) | [docs.fly.io/about/pricing](https://docs.fly.io/about/pricing) (2026-12-26) |
+| Railway Free plan | Small apps sleep when idle and wake on request | Yes: volumes give persistent data (4 GB on Free) | $0/month with $5 of free usage per month | No | [docs.railway.com/reference/pricing/plans](https://docs.railway.com/reference/pricing/plans), [guides/volumes](https://docs.railway.com/guides/volumes) (2026-12-26) |
+
+### Environment on Render
+
+```bash
+DAYTONA_API_KEY=<your Daytona key>
+RAKSA_LLM_BASE_URL=https://openrouter.ai/api/v1
+RAKSA_LLM_API_KEY=<your OpenRouter key>
+RAKSA_LLM_MODEL=<a model id OpenRouter lists>
+RAKSA_PUBLIC_DEMO=true
+RAKSA_LEDGER_EPHEMERAL=true
+```
+
+`RAKSA_PUBLIC_DEMO=true` removes Docker from the runner candidates: the public
+demo never runs pasted code on the API host, and the demo limits apply.
+`RAKSA_LEDGER_EPHEMERAL=true` keeps the ledger in a temporary directory because
+Render free has no persistent disk, so `GET /api/v1/health` reports
+`"ledger": "ephemeral"` along with `"execution_modes"`. Unknown scan ids keep
+the plain 404 of [#66](https://github.com/maziazi-labs/raksa/issues/66).
+
+### Deploys and live checks
+
+The `image` job of [`.github/workflows/pipeline.yml`](../../.github/workflows/pipeline.yml)
+passes `version-tag: ${{ needs.versioning.outputs.tag_name }}`, the
+`DEPLOY_WEBHOOK_URL` secret (the Render deploy hook), and
+`health-url: ${{ vars.DEMO_URL }}/api/v1/health` only when
+`needs.versioning.outputs.tag_name` is not empty. Deploys therefore happen only
+for a tagged release, never on a pull request. A `workflow_dispatch` input
+`run-live` runs `uv run pytest tests/sandbox -m live` with the
+`DAYTONA_API_KEY` secret to check the real Daytona runner on demand.
+
+### Owner actions
+
+The owner creates the Render account and free web service, installs the
+secrets above plus the repository `DEPLOY_WEBHOOK_URL` secret and `DEMO_URL`
+variable, and sets a spending limit at the LLM provider. Daytona runs on free
+credits only; the global daily budget of
+[#69](https://github.com/maziazi-labs/raksa/issues/69) must merge before the
+URL is shared.
+
+There is no keep-alive: 24/7 uptime would use about 744 of Render's 750 free
+instance-hours a month for this workspace.
+[#85](https://github.com/maziazi-labs/raksa/issues/85) opens the URL a minute
+before each judging slot instead; the cold-start request is reported apart from
+the latency target.
 
 ## What leaves the machine
 
