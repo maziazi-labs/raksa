@@ -38,6 +38,12 @@ const STATUS_DISPLAY: Record<StageStatus, { icon: string; tone: string }> = {
   FAILED: { icon: "✕", tone: "text-red-700 dark:text-red-300" },
 };
 
+const UNKNOWN_STATUS = { icon: "?", tone: "text-zinc-600 dark:text-zinc-400" };
+
+function statusDisplay(status: StageStatus) {
+  return STATUS_DISPLAY[status] ?? UNKNOWN_STATUS;
+}
+
 const EXECUTION_MODES: Record<
   ExecutionMode,
   { tone: string; description: string }
@@ -67,6 +73,23 @@ const DEGRADED_REASONS: Record<DegradedReason, string> = {
   LLM_PROVIDER_ERROR: "the model provider failed",
   SCAN_TIMEOUT: "the scan ran out of time",
 };
+
+/**
+ * A mode the dashboard does not know yet (an older bundle against a newer API)
+ * still renders its raw value, with a neutral tone and no invented sentence.
+ */
+const UNKNOWN_MODE = {
+  tone: "border-zinc-300 bg-zinc-50 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200",
+  description: "",
+};
+
+function executionModeInfo(mode: ExecutionMode) {
+  return EXECUTION_MODES[mode] ?? UNKNOWN_MODE;
+}
+
+function degradedReasonText(reason: DegradedReason): string | null {
+  return DEGRADED_REASONS[reason] ?? null;
+}
 
 interface TraceSnapshot {
   scanId: string | null;
@@ -158,6 +181,8 @@ export function TracePanel({ scan }: TracePanelProps) {
   const traces = indexStages(scan);
   const mode = scan?.execution_mode ?? null;
   const reason = scan?.degraded_reason ?? null;
+  const modeInfo = mode !== null ? executionModeInfo(mode) : null;
+  const reasonText = reason !== null ? degradedReasonText(reason) : null;
   const degraded = mode === "DEGRADED_STATIC_ONLY";
   const announcement = useStatusAnnouncement(scan);
 
@@ -175,19 +200,18 @@ export function TracePanel({ scan }: TracePanelProps) {
         <h2 id={titleId} className="font-medium">
           Trace
         </h2>
-        {mode !== null ? (
+        {mode !== null && modeInfo !== null ? (
           <span
-            data-execution-mode={mode}
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${EXECUTION_MODES[mode].tone}`}
+            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${modeInfo.tone}`}
           >
             {mode}
           </span>
         ) : null}
       </div>
 
-      {mode !== null ? (
+      {modeInfo !== null && modeInfo.description !== "" ? (
         <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
-          {EXECUTION_MODES[mode].description}
+          {modeInfo.description}
         </p>
       ) : null}
 
@@ -198,13 +222,19 @@ export function TracePanel({ scan }: TracePanelProps) {
           </p>
           {reason !== null ? (
             <p className="mt-1">
-              Reason: <code className="font-mono">{reason}</code> — {DEGRADED_REASONS[reason]}
+              Reason: <code className="font-mono">{reason}</code>
+              {reasonText !== null ? <> — {reasonText}</> : null}
             </p>
           ) : null}
         </div>
       ) : null}
 
-      <div className="mt-3 overflow-x-auto">
+      <div
+        className="mt-3 overflow-x-auto"
+        role="region"
+        aria-label="Trace table"
+        tabIndex={0}
+      >
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Pipeline stages of this scan</caption>
           <thead>
@@ -233,27 +263,27 @@ export function TracePanel({ scan }: TracePanelProps) {
             {STAGE_ORDER.map((stage) => {
               const trace = traces.get(stage);
               const status = trace?.status ?? null;
+              const display = status !== null ? statusDisplay(status) : null;
               return (
                 <tr
                   key={stage}
                   data-stage={stage}
-                  data-status={status ?? ""}
                   className="border-b border-zinc-100 align-top dark:border-zinc-900"
                 >
                   <th scope="row" className="py-2 pr-4 font-mono font-normal">
                     {stage}
                     {trace?.detail ? (
-                      <span className="mt-1 block font-sans text-xs text-zinc-600 dark:text-zinc-400">
+                      <span className="mt-1 block break-words font-sans text-xs text-zinc-600 dark:text-zinc-400">
                         {trace.detail}
                       </span>
                     ) : null}
                   </th>
                   <td className="py-2 pr-4">
-                    {status !== null ? (
+                    {status !== null && display !== null ? (
                       <span
-                        className={`inline-flex items-center gap-1 font-medium ${STATUS_DISPLAY[status].tone}`}
+                        className={`inline-flex items-center gap-1 font-medium ${display.tone}`}
                       >
-                        <span aria-hidden="true">{STATUS_DISPLAY[status].icon}</span>
+                        <span aria-hidden="true">{display.icon}</span>
                         <span>{status}</span>
                       </span>
                     ) : null}

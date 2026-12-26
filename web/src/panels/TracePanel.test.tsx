@@ -1,6 +1,7 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 
+import { useScan } from "../api";
 import type { ScanResponse, StageTrace } from "../api/schema";
 import { TracePanel } from "./TracePanel";
 
@@ -261,10 +262,8 @@ test("keeps zero latency and zero tokens, and leaves missing values empty", () =
   expect(dataCells("recon").slice(1)).toEqual(["0 ms", "", "0", ""]);
   // Stages the API did not report are still shown, with empty cells.
   expect(dataCells("ledger")).toEqual(["", "", "", "", ""]);
-  expect(screen.queryByText("PENDING")).toBeTruthy(); // from the attack row only
-  expect(
-    within(rowFor("ledger")).queryByText(/PENDING|RUNNING|COMPLETED|SKIPPED|FAILED/),
-  ).toBeNull();
+  expect(within(rowFor("attack")).getByText("PENDING")).toBeTruthy();
+  expect(screen.getAllByText("PENDING")).toHaveLength(1);
 });
 
 test("a null scan shows the five stages empty and no badge", () => {
@@ -294,6 +293,43 @@ test("keeps the pipeline order when the API lists the stages out of order", () =
   );
 
   expect(stageOrder()).toEqual(ALL_STAGES);
+});
+
+test("keeps the scrollable table reachable by keyboard", () => {
+  render(<TracePanel scan={scan({ stages: [stage("recon", "RUNNING")] })} />);
+
+  const tableRegion = screen.getByRole("region", { name: "Trace table" });
+  expect(tableRegion.getAttribute("tabindex")).toBe("0");
+});
+
+test("renders an unknown execution mode or status without crashing or inventing text", () => {
+  const unknown = {
+    scan_id: "scan-3",
+    status: "RUNNING",
+    execution_mode: "LIVE_FUTURE_SANDBOX",
+    stages: [{ stage: "recon", status: "WAITING" }],
+  } as unknown as ScanResponse;
+  render(<TracePanel scan={unknown} />);
+
+  expect(screen.getByText("LIVE_FUTURE_SANDBOX")).toBeTruthy();
+  expect(within(rowFor("recon")).getByText("WAITING")).toBeTruthy();
+  // The unknown mode gets no invented description.
+  expect(screen.queryByText(/The target ran|The target did not run/)).toBeNull();
+});
+
+test("renders an unknown degraded reason with the raw code and no invented sentence", () => {
+  const unknown = {
+    scan_id: "scan-4",
+    status: "COMPLETED",
+    verdict: "ERROR_DEGRADED",
+    execution_mode: "DEGRADED_STATIC_ONLY",
+    degraded_reason: "FUTURE_REASON",
+    stages: [],
+  } as unknown as ScanResponse;
+  render(<TracePanel scan={unknown} />);
+
+  expect(screen.getByText("FUTURE_REASON")).toBeTruthy();
+  expect(screen.queryByText(/undefined/)).toBeNull();
 });
 
 test("renders detail and model as text, never as HTML", () => {
@@ -399,4 +435,140 @@ test("announces failed and skipped stages, the scan status and a degraded mode",
     />,
   );
   expect(liveRegion().textContent).toBe("");
+});
+
+test("a poll that changes only latency, model, tokens or detail stays silent", () => {
+  const first = scan({
+    status: "RUNNING",
+    stages: [
+      stage("recon", "COMPLETED", {
+        latency_ms: 90,
+        model: "model-a",
+        input_tokens: 100,
+        output_tokens: 10,
+        detail: "step one",
+      }),
+      stage("attack", "RUNNING"),
+    ],
+  });
+  const { rerender } = render(<TracePanel scan={first} />);
+
+  rerender(
+    <TracePanel
+      scan={scan({
+        status: "RUNNING",
+        stages: [
+          stage("recon", "COMPLETED", {
+            latency_ms: 250,
+            model: "model-b",
+            input_tokens: 900,
+            output_tokens: 90,
+            detail: "step two",
+          }),
+          stage("attack", "RUNNING", { latency_ms: 50 }),
+        ],
+      })}
+    />,
+  );
+
+  expect(screen.getByText("step two")).toBeTruthy();
+  expect(liveRegion().textContent).toBe("");
+});
+
+test("updates from polling and announces each change once while the scan runs", async () => {
+  vi.useFakeTimers();
+  try {
+    const queued = scan({
+      scan_id: "scan-live",
+      status: "QUEUED",
+      stages: [
+        stage("recon", "PENDING"),
+        stage("attack", "PENDING"),
+        stage("remediation", "PENDING"),
+        stage("verification", "PENDING"),
+        stage("ledger", "PENDING"),
+      ],
+    });
+    const running = scan({
+      scan_id: "scan-live",
+      status: "RUNNING",
+      execution_mode: "LIVE_DOCKER_SANDBOX",
+      stages: [
+        stage("recon", "COMPLETED", { latency_ms: 80 }),
+        stage("attack", "RUNNING"),
+        stage("remediation", "PENDING"),
+        stage("verification", "PENDING"),
+        stage("ledger", "PENDING"),
+      ],
+    });
+    const completed = scan({
+      scan_id: "scan-live",
+      status: "COMPLETED",
+      execution_mode: "LIVE_DOCKER_SANDBOX",
+      stages: [
+        stage("recon", "COMPLETED", { latency_ms: 80 }),
+        stage("attack", "COMPLETED", {
+          latency_ms: 200,
+          model: "test-model",
+          input_tokens: 10,
+          output_tokens: 2,
+        }),
+        stage("remediation", "SKIPPED", { detail: "no exploit was confirmed" }),
+        stage("verification", "SKIPPED", { detail: "no exploit was confirmed" }),
+        stage("ledger", "COMPLETED", { latency_ms: 3 }),
+      ],
+    });
+    const replies = [queued, running, running, completed];
+    let poll = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const body = replies[Math.min(poll, replies.length - 1)];
+        poll += 1;
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    function LiveTrace() {
+      const { scan: latest } = useScan("scan-live");
+      return <TracePanel scan={latest} />;
+    }
+
+    render(<LiveTrace />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(within(rowFor("recon")).getByText("PENDING")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(within(rowFor("recon")).getByText("COMPLETED")).toBeTruthy();
+    expect(within(rowFor("attack")).getByText("RUNNING")).toBeTruthy();
+    const runningAnnouncement =
+      "Scan status: RUNNING. Stage recon: COMPLETED. Stage attack: RUNNING. " +
+      "Execution mode: LIVE_DOCKER_SANDBOX.";
+    expect(liveRegion().textContent).toBe(runningAnnouncement);
+
+    // The next poll repeats the same scan: the announcement does not change.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(liveRegion().textContent).toBe(runningAnnouncement);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(within(rowFor("remediation")).getByText("SKIPPED")).toBeTruthy();
+    expect(liveRegion().textContent).toBe(
+      "Scan status: COMPLETED. Stage attack: COMPLETED. Stage remediation: SKIPPED. " +
+        "Stage verification: SKIPPED. Stage ledger: COMPLETED.",
+    );
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });
