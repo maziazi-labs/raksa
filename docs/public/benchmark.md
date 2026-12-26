@@ -123,6 +123,8 @@ end of this page with that report. It prints the report too.
 support a general detection rate:** the table measures Raksa on these fixtures
 only, not on real-world code.
 
+Measured on branch head `3065f369bcd4d933f3c96c793c6b0b75181c5317` (squashed into `51a7e841463884141af7110ddc4a51accb761891` on `main`). The raw JSON of these 70 runs is attached to [PR #196](https://github.com/maziazi-labs/raksa/pull/196#issuecomment-8086951053); `tests/e2e_eval/results/` is git-ignored.
+
 <!-- e2e-eval:start -->
 ## Live results
 
@@ -135,7 +137,7 @@ The whole pipeline (`run_gate`) ran on every fixture in `fixtures/` with a real 
 - **Cost limit:** $5.00 USD (spent $0.079460; stopped at the limit: no)
 - **Sandbox:** `DEGRADED_STATIC_ONLY`, `LIVE_DOCKER_SANDBOX`
 - **Models that answered:** `gemini-2.5-flash`
-- **Raw results:** `tests/e2e_eval/results/live_eval.json`
+- **Raw results:** `tests/e2e_eval/results/live_eval.json` (local, git-ignored; attach it to the pull request)
 
 > **These are 14 self-written fixtures. Fourteen self-written fixtures do not support a general detection rate: the table measures Raksa on these fixtures only, not on real-world code.**
 

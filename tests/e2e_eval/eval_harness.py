@@ -757,7 +757,8 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
         f"{'yes' if evaluation.stopped_at_cost_limit else 'no'})",
         f"- **Sandbox:** {_code_list(evaluation.execution_modes)}",
         f"- **Models that answered:** {_code_list(evaluation.models)}",
-        f"- **Raw results:** `{_display_path(config.results_dir / RESULTS_JSON)}`",
+        f"- **Raw results:** `{_display_path(config.results_dir / RESULTS_JSON)}` "
+        "(local, git-ignored; attach it to the pull request)",
         "",
         f"> **{DISCLAIMER}**",
         "",
