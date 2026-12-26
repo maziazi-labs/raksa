@@ -112,7 +112,9 @@ It prints the report too.
   vulnerable-fixture runs.
 - **Latency p50 and p95:** wall-clock time of one `run_gate` call, in seconds.
 - **Tokens and cost per run:** summed over every model call of a run (including
-  repair retries and the fallback model), priced per million tokens.
+  repair retries and the fallback model), priced per million tokens. A run
+  that does not report its token usage has an unknown cost, and it stops the
+  evaluation because the cost limit cannot count it.
 - **Failures:** every run whose verdict differs from `fixture.yaml`, including
   `ERROR_DEGRADED`, is listed under "Failures and deviations"; every run is in
   `live_eval.json` with its verdict, status, reason, latency, model, tokens and

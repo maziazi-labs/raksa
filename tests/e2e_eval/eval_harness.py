@@ -240,6 +240,7 @@ class Evaluation:
     fixtures: tuple[Summary, ...]
     total: Summary
     stopped_at_cost_limit: bool
+    stopped_at_unknown_cost: bool
     spent_usd: float
     cost_complete: bool
     models: tuple[str, ...]
@@ -625,20 +626,28 @@ async def run_evaluation(
     (one less on the fixture where the limit was reached, at most). The cost
     check happens before each run: once the cost already spent reaches the
     limit, no further run starts.
+
+    A run that did not report its token usage has an unknown cost, so it ends
+    the evaluation too: a limit that cannot count a run is not enforced, and
+    the report says that the run stopped with an unknown cost.
     """
     records: list[RunRecord] = []
     per_fixture: dict[str, list[RunRecord]] = {fixture.spec.id: [] for fixture in fixtures}
     spent = 0.0
     stopped = False
+    unknown_cost = False
     for run in range(1, config.runs_per_fixture + 1):
         for fixture in fixtures:
-            if spent >= config.max_cost_usd:
+            if spent >= config.max_cost_usd or unknown_cost:
                 stopped = True
                 break
             record = await run_once(fixture, run)
             records.append(record)
             per_fixture[fixture.spec.id].append(record)
-            spent += record.cost_usd or 0.0
+            if record.cost_usd is None:
+                unknown_cost = True
+            else:
+                spent += record.cost_usd
         if stopped:
             break
     summaries = tuple(
@@ -659,8 +668,9 @@ async def run_evaluation(
         fixtures=summaries,
         total=summarize(records),
         stopped_at_cost_limit=stopped,
+        stopped_at_unknown_cost=unknown_cost,
         spent_usd=spent,
-        cost_complete=all(record.cost_usd is not None for record in records),
+        cost_complete=not unknown_cost,
         models=models,
         execution_modes=execution_modes,
     )
@@ -756,10 +766,17 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
             "covers only the runs that completed.",
             "",
         ]
+    if evaluation.stopped_at_unknown_cost:
+        lines += [
+            "**Stopped at an unknown cost.** A run did not report its token usage, so its "
+            "cost is unknown and the cost limit could not count it; the remaining runs were "
+            "not started.",
+            "",
+        ]
     if not evaluation.cost_complete:
         lines += [
             "**Incomplete token usage.** At least one run did not report its token usage, so "
-            "its cost is unknown and the cost limit could not count it.",
+            "its cost is unknown and the totals below leave it out.",
             "",
         ]
 
@@ -918,6 +935,7 @@ def evaluation_payload(evaluation: Evaluation, config: EvalConfig) -> dict[str, 
         "max_cost_usd": config.max_cost_usd,
         "spent_usd": evaluation.spent_usd,
         "stopped_at_cost_limit": evaluation.stopped_at_cost_limit,
+        "stopped_at_unknown_cost": evaluation.stopped_at_unknown_cost,
         "cost_complete": evaluation.cost_complete,
         "pricing": config.pricing.to_dict(),
         "models": list(evaluation.models),

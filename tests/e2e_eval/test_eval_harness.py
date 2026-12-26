@@ -391,8 +391,27 @@ def test_evaluation_stops_before_the_next_run_at_the_cost_limit() -> None:
         ("idor-invoice", 2),
     ]
     assert evaluation.stopped_at_cost_limit is True
+    assert evaluation.stopped_at_unknown_cost is False
     assert evaluation.spent_usd == pytest.approx(0.003)
     assert len(evaluation.records) == 3
+
+
+def test_evaluation_stops_when_a_run_does_not_report_its_cost() -> None:
+    fixtures = [IDOR, BENIGN]
+    config = _config(max_cost_usd=5.0)
+    calls: list[tuple[str, int]] = []
+
+    async def run_once(fixture, run: int) -> RunRecord:
+        calls.append((fixture.spec.id, run))
+        return _record(fixture.spec.id, run=run, cost_usd=None)
+
+    evaluation = asyncio.run(run_evaluation(fixtures, config, run_once))
+
+    assert calls == [("idor-invoice", 1)]
+    assert evaluation.stopped_at_cost_limit is True
+    assert evaluation.stopped_at_unknown_cost is True
+    assert evaluation.cost_complete is False
+    assert evaluation.spent_usd == 0.0
 
 
 def test_every_fixture_is_run_five_times_when_the_budget_holds() -> None:
@@ -527,6 +546,7 @@ def _evaluation(
     fixtures: list,
     records: list[RunRecord],
     stopped: bool = False,
+    stopped_unknown: bool = False,
 ) -> Evaluation:
     per_fixture = {fixture.spec.id: [] for fixture in fixtures}
     for record in records:
@@ -547,6 +567,7 @@ def _evaluation(
         fixtures=summaries,
         total=total,
         stopped_at_cost_limit=stopped,
+        stopped_at_unknown_cost=stopped_unknown,
         spent_usd=total.cost_usd or 0.0,
         cost_complete=all(record.cost_usd is not None for record in records),
         models=models,

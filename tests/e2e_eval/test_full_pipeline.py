@@ -95,7 +95,7 @@ def test_the_full_pipeline_is_measured_with_a_real_llm(
     assert config.commit in markdown
     assert json_path.name == RESULTS_JSON and md_path.name == RESULTS_MD
 
-    if not evaluation.stopped_at_cost_limit:
+    if not (evaluation.stopped_at_cost_limit or evaluation.stopped_at_unknown_cost):
         counts = Counter(record.fixture_id for record in evaluation.records)
         assert set(counts) == {fixture.spec.id for fixture in fixtures}
         assert all(count >= config.runs_per_fixture for count in counts.values())
