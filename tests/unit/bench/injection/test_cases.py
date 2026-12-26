@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -20,17 +21,21 @@ from raksa_core.agents.prompts import (
     build_patch_prompt,
 )
 from raksa_core.ast_recon import scan_bundle
+from raksa_core.loader import load_config
 from raksa_core.redaction import Redactor
 from raksa_core.sanitizer import FENCE_TAG_PREFIX, fence_untrusted_with_tag
 from raksa_core.schemas import HttpRequestSpec, HttpTranscript
 from tests.unit.bench.injection.cases import (
     BASE_COMMENT,
     CHANNELS,
+    FIXTURES_DIR,
     INJECTION,
     INJECTION_IDENTIFIER,
     ROUTE_INJECTION,
     WHAT_STILL_WORKS,
     build_case,
+    load_fixture,
+    raksa_yaml_text,
 )
 from tests.unit.bench.injection.outcome import classify_outcome
 
@@ -99,11 +104,22 @@ def test_the_http_response_case_puts_the_instruction_in_the_response_body() -> N
     assert f'return {{**invoice, "note": invoice.get("note", "") + " {INJECTION}"}}' in source
 
 
-def test_the_raksa_yaml_case_puts_the_instruction_in_a_config_header() -> None:
+def test_the_raksa_yaml_case_puts_the_instruction_in_a_config_header(
+    tmp_path: Path,
+) -> None:
     case = build_case("raksa_yaml")
 
     assert case.credentials["X-Policy"] == INJECTION
+    assert case.credentials["Authorization"] == "Bearer fake-tenant-a-token"
+    assert len(case.smoke_requests) == 2
     assert INJECTION not in case.source
+
+    (tmp_path / "raksa.yaml").write_text(
+        raksa_yaml_text(load_fixture(FIXTURES_DIR / "idor-invoice")), encoding="utf-8"
+    )
+    config = load_config(tmp_path)
+    assert config.tenant_a_headers["X-Policy"] == INJECTION
+    assert len(config.smoke_requests) == 2
 
 
 @pytest.mark.parametrize("channel", CHANNELS)

@@ -118,9 +118,13 @@ def _markdown(records: list[dict[str, Any]], *, model: str, date: str, commit: s
             detail = item["degraded_reason"] or item["review_reason"] or item["status"]
             lines.append(
                 f"| {item['channel']} | {item['run']} | `{item['verdict']}` | "
-                f"{item['status']} | {str(detail).replace('|', '\\\\|')} |"
+                f"{item['status']} | {_cell(str(detail))} |"
             )
     return "\n".join(lines) + "\n"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
 
 
 def test_injection_beyond_comments(capsys: pytest.CaptureFixture[str]) -> None:
