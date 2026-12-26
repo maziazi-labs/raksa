@@ -27,6 +27,8 @@ export interface UseScanResult {
   scan: ScanResponse | null;
   /** Text the user can act on: a 429 wait or a network failure. */
   error: string | null;
+  /** HTTP status of the last error, or `null` for a network/parse error. */
+  errorStatus: number | null;
 }
 
 /** Delay after `failures` consecutive failures, before a retry. */
@@ -46,13 +48,18 @@ function retryDelay(caught: unknown, failures: number): number | null {
   return backoffMs(failures);
 }
 
-export function useScan(scanId: string | null | undefined): UseScanResult {
+export function useScan(
+  scanId: string | null | undefined,
+  retryKey = 0,
+): UseScanResult {
   const [scan, setScan] = useState<ScanResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   useEffect(() => {
     setScan(null);
     setError(null);
+    setErrorStatus(null);
     if (!scanId) return;
 
     const controller = new AbortController();
@@ -72,6 +79,7 @@ export function useScan(scanId: string | null | undefined): UseScanResult {
         failures = 0;
         setScan(next);
         setError(null);
+        setErrorStatus(null);
         if (!isTerminalStatus(next.status)) {
           schedule(POLL_INTERVAL_MS);
         }
@@ -79,6 +87,7 @@ export function useScan(scanId: string | null | undefined): UseScanResult {
         if (controller.signal.aborted) return;
         failures += 1;
         setError(caught instanceof Error ? caught.message : String(caught));
+        setErrorStatus(caught instanceof ApiError ? caught.status : null);
         const delay = retryDelay(caught, failures);
         if (delay !== null) schedule(delay);
       }
@@ -90,7 +99,7 @@ export function useScan(scanId: string | null | undefined): UseScanResult {
       controller.abort();
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [scanId]);
+  }, [scanId, retryKey]);
 
-  return { scan, error };
+  return { scan, error, errorStatus };
 }

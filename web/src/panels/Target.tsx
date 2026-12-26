@@ -187,7 +187,9 @@ export function TargetPanel({ scanning = false, onScanStarted }: TargetPanelProp
       aria-label="Target"
       className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800"
     >
-      <h2 className="font-medium">Target</h2>
+      <h2 id="target-heading" tabIndex={-1} className="font-medium">
+        Target
+      </h2>
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
         Pick a fixture or paste a FastAPI file.
       </p>
@@ -221,7 +223,7 @@ export function TargetPanel({ scanning = false, onScanStarted }: TargetPanelProp
                   className={`w-full rounded border p-3 text-left ${
                     selected
                       ? "border-zinc-900 bg-zinc-50 dark:border-zinc-100 dark:bg-zinc-900"
-                      : "border-zinc-200 dark:border-zinc-800"
+                      : "border-zinc-500 dark:border-zinc-400"
                   }`}
                 >
                   <span className="flex items-center justify-between gap-2">
