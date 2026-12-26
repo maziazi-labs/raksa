@@ -634,12 +634,14 @@ async def run_evaluation(
     records: list[RunRecord] = []
     per_fixture: dict[str, list[RunRecord]] = {fixture.spec.id: [] for fixture in fixtures}
     spent = 0.0
-    stopped = False
+    at_limit = False
     unknown_cost = False
     for run in range(1, config.runs_per_fixture + 1):
         for fixture in fixtures:
-            if spent >= config.max_cost_usd or unknown_cost:
-                stopped = True
+            if spent >= config.max_cost_usd:
+                at_limit = True
+                break
+            if unknown_cost:
                 break
             record = await run_once(fixture, run)
             records.append(record)
@@ -648,7 +650,7 @@ async def run_evaluation(
                 unknown_cost = True
             else:
                 spent += record.cost_usd
-        if stopped:
+        if at_limit or unknown_cost:
             break
     summaries = tuple(
         summarize(
@@ -667,7 +669,7 @@ async def run_evaluation(
         records=tuple(records),
         fixtures=summaries,
         total=summarize(records),
-        stopped_at_cost_limit=stopped,
+        stopped_at_cost_limit=at_limit,
         stopped_at_unknown_cost=unknown_cost,
         spent_usd=spent,
         cost_complete=not unknown_cost,

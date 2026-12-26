@@ -408,7 +408,7 @@ def test_evaluation_stops_when_a_run_does_not_report_its_cost() -> None:
     evaluation = asyncio.run(run_evaluation(fixtures, config, run_once))
 
     assert calls == [("idor-invoice", 1)]
-    assert evaluation.stopped_at_cost_limit is True
+    assert evaluation.stopped_at_cost_limit is False
     assert evaluation.stopped_at_unknown_cost is True
     assert evaluation.cost_complete is False
     assert evaluation.spent_usd == 0.0
@@ -474,6 +474,20 @@ def test_the_table_says_when_the_cost_limit_stopped_the_run() -> None:
 
     assert "**Stopped at the cost limit.**" in markdown
     assert "stopped at the limit: yes" in markdown
+
+
+def test_an_unknown_cost_stop_does_not_claim_the_cost_limit_was_reached() -> None:
+    evaluation = _evaluation(
+        fixtures=[IDOR],
+        records=[_record("idor-invoice", cost_usd=None)],
+        stopped_unknown=True,
+    )
+
+    markdown = render_markdown(evaluation, _config())
+
+    assert "**Stopped at an unknown cost.**" in markdown
+    assert "**Stopped at the cost limit.**" not in markdown
+    assert "stopped at the limit: no" in markdown
 
 
 def test_the_results_are_written_as_json_and_markdown(tmp_path: Path) -> None:
