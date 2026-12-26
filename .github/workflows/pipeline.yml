@@ -16,6 +16,10 @@ on:
         description: "Use GitHub-hosted runners for this run"
         type: boolean
         default: false
+      run-live:
+        description: "Run the live Daytona sandbox suite (uses DAYTONA_API_KEY)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -225,6 +229,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Opt-in live suite: creates real Daytona sandboxes, so it runs only when
+  # explicitly requested via workflow_dispatch and never on pull requests.
+  live:
+    name: live sandbox suite
+    if: inputs.run-live
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
+
+      - name: Run the live suite
+        run: uv run --no-sync pytest tests/sandbox -m live
+
   ci-gate:
     name: ci gate
     if: always()
@@ -249,13 +277,17 @@ jobs:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
 
   # Every merge to main publishes `sha-<commit>` and `latest`. The commit that
-  # merges a Release PR also gets its version tag. No deploy target yet.
+  # merges a Release PR also gets its version tag and deploys the public demo
+  # on Render. Deploys never run on pull requests.
   image:
     needs: [versioning]
     permissions:
       contents: read
       packages: write
+    secrets:
+      DEPLOY_WEBHOOK_URL: ${{ needs.versioning.outputs.tag_name != '' && secrets.DEPLOY_WEBHOOK_URL || '' }}
     uses: maziazi-labs/ci-templates/.github/workflows/cd-backend-docker.yml@v1.6.0
     with:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
       version-tag: ${{ needs.versioning.outputs.tag_name }}
+      health-url: ${{ needs.versioning.outputs.tag_name != '' && format('{0}/api/v1/health', vars.DEMO_URL) || '' }}
