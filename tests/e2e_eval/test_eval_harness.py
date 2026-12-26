@@ -543,6 +543,8 @@ def test_the_published_benchmark_has_the_evaluation_block() -> None:
     text = BENCHMARK_DOC.read_text(encoding="utf-8")
 
     assert EVAL_TABLE_START in text and EVAL_TABLE_END in text
+    assert text.count(EVAL_TABLE_START) == 1
+    assert text.count(EVAL_TABLE_END) == 1
     assert text.index(EVAL_TABLE_START) < text.index(EVAL_TABLE_END)
 
 
