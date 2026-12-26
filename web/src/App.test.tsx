@@ -133,6 +133,29 @@ test("shows the rate-limited state with the Retry-After message", async () => {
   expect(alert.textContent).toContain("Too many requests. Try again in 5 seconds.");
 });
 
+test("keeps the last scan visible under a transient rate-limit notice", async () => {
+  let polls = 0;
+  fakeServer({
+    poll: () => {
+      polls += 1;
+      return polls === 1
+        ? jsonResponse({
+            ...COMPLETED,
+            status: "RUNNING",
+            verdict: null,
+            stages: [{ stage: "recon", status: "RUNNING" }],
+          })
+        : jsonResponse({ detail: "slow down" }, 429, { "Retry-After": "5" });
+    },
+  });
+  render(<App />);
+  await startFirstScan();
+  expect(await screen.findByRole("region", { name: "Trace table" })).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toContain("Rate limited");
+  expect(screen.getByRole("region", { name: "Trace table" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "No verdict yet" })).toBeTruthy();
+});
+
 test("shows the expired state and lets the user start over", async () => {
   fakeServer({
     poll: () => jsonResponse({ detail: "unknown scan" }, 404),

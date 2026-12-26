@@ -55,6 +55,8 @@ export function App() {
   const [retryKey, setRetryKey] = useState(0);
   const { scan, error, errorStatus } = useScan(activeScanId, retryKey);
   const state = pollState(activeScanId, scan, error, errorStatus);
+  // A transient polling error keeps the last scan on screen beneath the notice.
+  const showScan = scan !== null && state !== "expired";
   const scanning =
     activeScanId !== null &&
     error === null &&
@@ -166,7 +168,7 @@ export function App() {
             />
           </div>
           <div className="min-w-0 xl:col-span-8">
-            {state === "ready" && scan !== null ? (
+            {showScan && scan !== null ? (
               <TracePanel scan={scan} />
             ) : (
               placeholder(
@@ -180,7 +182,7 @@ export function App() {
             )}
           </div>
           <div className="min-w-0 lg:col-span-2 xl:col-span-12">
-            {state === "ready" && scan !== null ? (
+            {showScan && scan !== null ? (
               <VerdictPanel scan={scan} />
             ) : (
               placeholder(
