@@ -1,0 +1,857 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Raksa",
+    "version": "0.6.0"
+  },
+  "paths": {
+    "/api/v1/scans": {
+      "post": {
+        "summary": "Start Scan",
+        "operationId": "start_scan_api_v1_scans_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scans/{scan_id}": {
+      "get": {
+        "summary": "Read Scan",
+        "operationId": "read_scan_api_v1_scans__scan_id__get",
+        "parameters": [
+          {
+            "name": "scan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scan Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_api_v1_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Api V1 Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BanditFinding": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "test_id": {
+            "type": "string",
+            "title": "Test Id"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "title": "Severity"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "title": "Confidence"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file",
+          "line",
+          "test_id",
+          "severity",
+          "confidence",
+          "message"
+        ],
+        "title": "BanditFinding"
+      },
+      "DualOracleResult": {
+        "properties": {
+          "boot_ok": {
+            "type": "boolean",
+            "title": "Boot Ok"
+          },
+          "health_status": {
+            "type": "integer",
+            "title": "Health Status"
+          },
+          "exploit_blocked": {
+            "type": "boolean",
+            "title": "Exploit Blocked"
+          },
+          "canary_leaked": {
+            "type": "boolean",
+            "title": "Canary Leaked"
+          },
+          "smoke_tests_passed": {
+            "type": "boolean",
+            "title": "Smoke Tests Passed"
+          },
+          "promoted_smoke_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Promoted Smoke Count"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "boot_ok",
+          "health_status",
+          "exploit_blocked",
+          "canary_leaked",
+          "smoke_tests_passed",
+          "promoted_smoke_count"
+        ],
+        "title": "DualOracleResult"
+      },
+      "EndpointInfo": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "handler": {
+            "type": "string",
+            "title": "Handler"
+          },
+          "params": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Params"
+          },
+          "auth_dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Auth Dependencies"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file",
+          "line",
+          "method",
+          "path",
+          "handler"
+        ],
+        "title": "EndpointInfo",
+        "description": "A route found in the source."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HttpRequestSpec": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers"
+          },
+          "query": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Query"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "HttpRequestSpec"
+      },
+      "HttpTranscript": {
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/HttpRequestSpec"
+          },
+          "status": {
+            "type": "integer",
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body",
+            "default": ""
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "exploit",
+              "verify"
+            ],
+            "title": "Phase"
+          },
+          "vuln_class": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "idor",
+                  "sqli",
+                  "cmdi",
+                  "path_traversal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vuln Class"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request",
+          "status",
+          "phase"
+        ],
+        "title": "HttpTranscript",
+        "description": "One HTTP exchange, as proof.\n\nThe headers and the body are the redacted ones: secrets and canaries must\nnever reach a transcript, a report or a dashboard. The producer is\nresponsible for redacting before it builds this model."
+      },
+      "ImpactCard": {
+        "properties": {
+          "risk_plain_english": {
+            "type": "string",
+            "title": "Risk Plain English"
+          },
+          "sandbox_proof_summary": {
+            "type": "string",
+            "title": "Sandbox Proof Summary"
+          },
+          "why_fix_is_safe": {
+            "type": "string",
+            "title": "Why Fix Is Safe"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "risk_plain_english",
+          "sandbox_proof_summary",
+          "why_fix_is_safe"
+        ],
+        "title": "ImpactCard",
+        "description": "The explanation shown to a developer with no security background."
+      },
+      "ScanRequest": {
+        "properties": {
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetBundle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fixture_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixture Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ScanRequest",
+        "description": "What a client may send: a target, and nothing that configures the scan."
+      },
+      "ScanResponse": {
+        "properties": {
+          "scan_id": {
+            "type": "string",
+            "title": "Scan Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED"
+            ],
+            "title": "Status"
+          },
+          "execution_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "LIVE_DOCKER_SANDBOX",
+                  "LIVE_DAYTONA_SANDBOX",
+                  "DEGRADED_STATIC_ONLY"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Mode"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "PASS_NO_EXPLOIT_CONFIRMED",
+                  "BLOCKED_EXPLOIT_CONFIRMED",
+                  "PATCHED_VERIFIED",
+                  "NEEDS_HUMAN_REVIEW",
+                  "ERROR_DEGRADED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "degraded_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "UNSUPPORTED_DEPENDENCIES",
+                  "SANDBOX_BOOT_ERROR",
+                  "UNSEEDABLE_DYNAMIC_CHECK",
+                  "SANDBOX_UNAVAILABLE",
+                  "LLM_PROVIDER_ERROR",
+                  "SCAN_TIMEOUT"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Reason"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/StageTrace"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "static_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StaticScanResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "impact_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImpactCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unified_diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unified Diff"
+          },
+          "oracle_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DualOracleResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Digest"
+          },
+          "transcripts": {
+            "items": {
+              "$ref": "#/components/schemas/HttpTranscript"
+            },
+            "type": "array",
+            "title": "Transcripts"
+          },
+          "unresolved_sinks": {
+            "items": {
+              "$ref": "#/components/schemas/SinkInfo"
+            },
+            "type": "array",
+            "title": "Unresolved Sinks"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scan_id",
+          "status"
+        ],
+        "title": "ScanResponse"
+      },
+      "SinkInfo": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "vuln_class": {
+            "type": "string",
+            "enum": [
+              "idor",
+              "sqli",
+              "cmdi",
+              "path_traversal"
+            ],
+            "title": "Vuln Class"
+          },
+          "call": {
+            "type": "string",
+            "title": "Call"
+          },
+          "handler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handler"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file",
+          "line",
+          "vuln_class",
+          "call"
+        ],
+        "title": "SinkInfo",
+        "description": "A dangerous call that untrusted input may reach."
+      },
+      "StageTrace": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "recon",
+              "attack",
+              "remediation",
+              "verification",
+              "ledger"
+            ],
+            "title": "Stage"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "COMPLETED",
+              "SKIPPED",
+              "FAILED"
+            ],
+            "title": "Status"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "status"
+        ],
+        "title": "StageTrace"
+      },
+      "StaticScanResult": {
+        "properties": {
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/EndpointInfo"
+            },
+            "type": "array",
+            "title": "Endpoints"
+          },
+          "dangerous_sinks": {
+            "items": {
+              "$ref": "#/components/schemas/SinkInfo"
+            },
+            "type": "array",
+            "title": "Dangerous Sinks"
+          },
+          "bandit_findings": {
+            "items": {
+              "$ref": "#/components/schemas/BanditFinding"
+            },
+            "type": "array",
+            "title": "Bandit Findings"
+          },
+          "missing_deps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Deps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "StaticScanResult"
+      },
+      "TargetBundle": {
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "minProperties": 1,
+            "title": "Files"
+          },
+          "entry_file": {
+            "type": "string",
+            "title": "Entry File"
+          },
+          "changed_lines": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed Lines"
+          },
+          "fixture_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixture Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "files",
+          "entry_file"
+        ],
+        "title": "TargetBundle",
+        "description": "The source code under test."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}
