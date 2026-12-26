@@ -61,3 +61,68 @@ change is outside the write scope of this issue (it touches
 `raksa_cli/main.py`); the owner chose to publish the measurement and track
 lazy imports in [#126](https://github.com/maziazi-labs/raksa/issues/126). The
 two-second claim holds without it.
+
+# Flow 2 full-pipeline evaluation (live)
+
+Every Flow 2 number about detection rate, false positives, verified patches,
+latency, tokens and cost comes from running the whole pipeline (`run_gate`)
+on every fixture with a real language model and a real sandbox.
+
+## How to run
+
+Started by hand, never on a pull request (it calls a paid provider and starts
+real sandboxes):
+
+```bash
+uv run --env-file .env pytest tests/e2e_eval -m live
+```
+
+The command writes the raw results to
+`tests/e2e_eval/results/live_eval.json`, the Markdown report to
+`tests/e2e_eval/results/live_eval.md`, and replaces the block between
+`<!-- e2e-eval:start -->` and `<!-- e2e-eval:end -->` below with that report.
+It prints the report too.
+
+### Required environment
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `RAKSA_LLM_API_KEY` | API key of the OpenAI-compatible provider | required |
+| `RAKSA_LLM_MODEL` | Model name at the provider | required |
+| `RAKSA_FALLBACK_MODEL` | Model tried when the first one keeps failing | empty |
+| `RAKSA_LLM_BASE_URL` | Provider base URL | `https://openrouter.ai/api/v1` |
+| `RAKSA_EVAL_RUNS` | Runs per fixture; below 5 is refused | `5` |
+| `RAKSA_EVAL_MAX_COST_USD` | Cost limit in US dollars; no run starts once the spent cost reaches it | `5.0` |
+| `RAKSA_EVAL_INPUT_USD_PER_MTOK` | Price per million input tokens, in US dollars | optional on OpenRouter: read from its public model list |
+| `RAKSA_EVAL_OUTPUT_USD_PER_MTOK` | Price per million output tokens, in US dollars | optional on OpenRouter: read from its public model list |
+| `RAKSA_EVAL_RESULTS_DIR` | Directory for `live_eval.json` and `live_eval.md` | `tests/e2e_eval/results` |
+
+### What is measured
+
+- **Runs:** every fixture in `fixtures/` (8 vulnerable, 6 benign), at least 5
+  times, through `run_gate` with the real model, the real sandbox and a real
+  ledger, with the fixture's tenant A credentials, smoke requests and owner
+  read.
+- **Detection rate:** vulnerable-fixture runs that confirmed an exploit
+  (`BLOCKED_EXPLOIT_CONFIRMED`, `PATCHED_VERIFIED` or `NEEDS_HUMAN_REVIEW`),
+  over all vulnerable-fixture runs.
+- **False positives:** benign-fixture runs that confirmed an exploit, over all
+  benign-fixture runs.
+- **Verified patches:** runs with verdict `PATCHED_VERIFIED`, over all
+  vulnerable-fixture runs.
+- **Latency p50 and p95:** wall-clock time of one `run_gate` call, in seconds.
+- **Tokens and cost per run:** summed over every model call of a run (including
+  repair retries and the fallback model), priced per million tokens.
+- **Failures:** every run whose verdict differs from `fixture.yaml`, including
+  `ERROR_DEGRADED`, is listed under "Failures and deviations"; every run is in
+  `live_eval.json` with its verdict, status, reason, latency, model, tokens and
+  cost.
+
+**These are 14 self-written fixtures. Fourteen self-written fixtures do not
+support a general detection rate:** the table measures Raksa on these fixtures
+only, not on real-world code.
+
+<!-- e2e-eval:start -->
+No live run has been recorded on this commit yet. The evaluation replaces this
+block with the measured table when it runs.
+<!-- e2e-eval:end -->
