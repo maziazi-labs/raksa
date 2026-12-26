@@ -230,3 +230,32 @@ Every run that did not return the verdict `fixture.yaml` declares, including deg
 | path-preview | 5 | `BLOCKED_EXPLOIT_CONFIRMED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /preview/....//private/secret.txt; expected: status < 500 and no captured canary; actual: status 500 |
 | sqli-lookup | 5 | `PATCHED_VERIFIED` | `PASS_NO_EXPLOIT_CONFIRMED` | COMPLETED | expected PATCHED_VERIFIED, got PASS_NO_EXPLOIT_CONFIRMED (COMPLETED): COMPLETED |
 <!-- e2e-eval:end -->
+
+## Gate latency target
+
+Target: 15 to 30 seconds at the median, under 60 at p95. The live run above
+confirms it: `uv run --env-file .env pytest tests/e2e_eval -m live` with
+`gemini-2.5-flash` on all 14 fixtures (5 runs each) measured p50 **14.153 s**
+and p95 **25.376 s**. The published target stays as written.
+
+Per-stage measurement came first, before changing `raksa_core/orchestrator.py`.
+A local Docker run of `idor-invoice` with the recorded LLM from
+`tests/sandbox/test_pipeline.py` (5 runs, median milliseconds) gave:
+
+| Stage | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| recon | 7 | 7 |
+| attack (sandbox boot + probes) | 2496 | 2496 |
+| remediation | 8 | 8 |
+| verification (sandbox 2 boot + probes) | 2727 | 2727 |
+| total wall clock | 5149 | 5149 |
+
+No change to `raksa_core/orchestrator.py` was made: the numbers do not point to
+any of the candidate optimizations. Recon is 0.1% of wall-clock time, so
+overlapping it with sandbox boot cannot move the median. Sandbox 2 cannot be
+prepared during remediation because its patched bundle does not exist until the
+patch is proposed, and reusing sandbox 1 would weaken verification. Shortening
+prompts is outside the write scope of this issue. The live before/after table
+above is unchanged because the pipeline is unchanged; run the same command with
+the same model and fixtures after any future pipeline change to refresh both
+columns.
