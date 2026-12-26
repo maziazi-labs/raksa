@@ -757,7 +757,8 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
         f"{'yes' if evaluation.stopped_at_cost_limit else 'no'})",
         f"- **Sandbox:** {_code_list(evaluation.execution_modes)}",
         f"- **Models that answered:** {_code_list(evaluation.models)}",
-        f"- **Raw results:** `{_display_path(config.results_dir / RESULTS_JSON)}`",
+        f"- **Raw results:** `{_display_path(config.results_dir / RESULTS_JSON)}` "
+        "(local, git-ignored; attach it to the pull request)",
         "",
         f"> **{DISCLAIMER}**",
         "",
@@ -967,8 +968,8 @@ def write_results(
 def update_benchmark_doc(markdown: str, path: Path = BENCHMARK_DOC) -> Path:
     """Replace the generated block of ``docs/public/benchmark.md`` with ``markdown``."""
     text = path.read_text(encoding="utf-8")
-    start = text.find(EVAL_TABLE_START)
-    end = text.find(EVAL_TABLE_END)
+    start = text.rfind(EVAL_TABLE_START)
+    end = text.rfind(EVAL_TABLE_END)
     if start == -1 or end == -1 or end < start:
         raise EvalConfigError(
             f"{path} has no {EVAL_TABLE_START} ... {EVAL_TABLE_END} block to write the "

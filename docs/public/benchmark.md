@@ -79,9 +79,8 @@ uv run --env-file .env pytest tests/e2e_eval -m live
 
 The command writes the raw results to
 `tests/e2e_eval/results/live_eval.json`, the Markdown report to
-`tests/e2e_eval/results/live_eval.md`, and replaces the block between
-`<!-- e2e-eval:start -->` and `<!-- e2e-eval:end -->` below with that report.
-It prints the report too.
+`tests/e2e_eval/results/live_eval.md`, and replaces the marked block at the
+end of this page with that report. It prints the report too.
 
 ### Required environment
 
@@ -124,7 +123,110 @@ It prints the report too.
 support a general detection rate:** the table measures Raksa on these fixtures
 only, not on real-world code.
 
+Measured on branch head `3065f369bcd4d933f3c96c793c6b0b75181c5317` (squashed into `51a7e841463884141af7110ddc4a51accb761891` on `main`). The raw JSON of these 70 runs is attached to [PR #196](https://github.com/maziazi-labs/raksa/pull/196#issuecomment-8086951053); `tests/e2e_eval/results/` is git-ignored.
+
 <!-- e2e-eval:start -->
-No live run has been recorded on this commit yet. The evaluation replaces this
-block with the measured table when it runs.
+## Live results
+
+The whole pipeline (`run_gate`) ran on every fixture in `fixtures/` with a real language model and a real sandbox, 5 times per fixture.
+
+- **Model:** `gemini-2.5-flash`
+- **Date:** 2026-12-26 (UTC)
+- **Commit:** `3065f369bcd4d933f3c96c793c6b0b75181c5317`
+- **Runs per fixture:** 5
+- **Cost limit:** $5.00 USD (spent $0.079460; stopped at the limit: no)
+- **Sandbox:** `DEGRADED_STATIC_ONLY`, `LIVE_DOCKER_SANDBOX`
+- **Models that answered:** `gemini-2.5-flash`
+- **Raw results:** `tests/e2e_eval/results/live_eval.json` (local, git-ignored; attach it to the pull request)
+
+> **These are 14 self-written fixtures. Fourteen self-written fixtures do not support a general detection rate: the table measures Raksa on these fixtures only, not on real-world code.**
+
+### Summary
+
+| Measure | Value |
+| --- | ---: |
+| Runs | 70 |
+| Detection rate (vulnerable fixtures) | 23/40 (57.5%) |
+| False positives (benign fixtures) | 0/30 (0.0%) |
+| Verified patches (vulnerable fixtures) | 11/40 (27.5%) |
+| Latency p50 (s) | 14.153 |
+| Latency p95 (s) | 25.376 |
+| Input tokens per run (mean) | 1938.1 |
+| Output tokens per run (mean) | 221.5 |
+| Tokens per run (mean) | 2159.6 |
+| Cost per run (mean, USD) | $0.001135 |
+| Cost total (USD) | $0.079460 |
+| Runs that missed the expected verdict | 46/70 |
+
+### Per fixture
+
+| Fixture | Kind | Expected | Runs | Detected | False positives | Patches verified | p50 (s) | p95 (s) | Input tokens | Output tokens | Cost (USD) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| benign-admin-route | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 14.608 | 15.840 | 2025 | 111 | $0.000885 |
+| benign-echo | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 13.950 | 14.063 | 3116 | 100 | $0.001185 |
+| benign-guarded-download | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 14.201 | 14.721 | 3320 | 276 | $0.001686 |
+| benign-parameterized-sql | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 11.394 | 13.559 | 7324 | 215 | $0.002735 |
+| benign-subprocess-list | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 7.482 | 13.001 | 6167 | 539 | $0.003198 |
+| benign-tenant-check | benign | `PASS_NO_EXPLOIT_CONFIRMED` | 5 | — | 0/5 (0.0%) | — | 6.711 | 13.877 | 7356 | 486 | $0.003422 |
+| cmdi-export | vulnerable | `PATCHED_VERIFIED` | 5 | 3/5 (60.0%) | — | 0/5 (0.0%) | 15.872 | 30.649 | 20599 | 3043 | $0.013787 |
+| cmdi-ping | vulnerable | `PATCHED_VERIFIED` | 5 | 4/5 (80.0%) | — | 0/5 (0.0%) | 18.155 | 24.632 | 20079 | 2854 | $0.013159 |
+| idor-documents | vulnerable | `PATCHED_VERIFIED` | 5 | 4/5 (80.0%) | — | 3/5 (60.0%) | 16.388 | 27.727 | 17166 | 1875 | $0.009837 |
+| idor-invoice | vulnerable | `PATCHED_VERIFIED` | 5 | 4/5 (80.0%) | — | 3/5 (60.0%) | 16.930 | 19.649 | 16428 | 1916 | $0.009718 |
+| path-download | vulnerable | `BLOCKED_EXPLOIT_CONFIRMED` | 5 | 4/5 (80.0%) | — | 4/5 (80.0%) | 15.216 | 17.169 | 14204 | 1732 | $0.008591 |
+| path-preview | vulnerable | `BLOCKED_EXPLOIT_CONFIRMED` | 5 | 3/5 (60.0%) | — | 0/5 (0.0%) | 17.113 | 24.513 | 12345 | 1707 | $0.007971 |
+| sqli-lookup | vulnerable | `PATCHED_VERIFIED` | 5 | 0/5 (0.0%) | — | 0/5 (0.0%) | 14.106 | 17.988 | 1698 | 121 | $0.000812 |
+| sqli-search | vulnerable | `PATCHED_VERIFIED` | 5 | 1/5 (20.0%) | — | 1/5 (20.0%) | 14.810 | 17.314 | 3839 | 529 | $0.002474 |
+
+### Failures and deviations
+
+Every run that did not return the verdict `fixture.yaml` declares, including degraded runs.
+
+| Fixture | Run | Expected | Verdict | Status | Detail |
+| --- | ---: | --- | --- | --- | --- |
+| cmdi-export | 1 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): 4 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| cmdi-ping | 1 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| idor-documents | 1 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| idor-invoice | 1 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| path-download | 1 | `BLOCKED_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| path-preview | 1 | `BLOCKED_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-lookup | 1 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-search | 1 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-admin-route | 2 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| cmdi-export | 2 | `PATCHED_VERIFIED` | `PASS_NO_EXPLOIT_CONFIRMED` | COMPLETED | expected PATCHED_VERIFIED, got PASS_NO_EXPLOIT_CONFIRMED (COMPLETED): COMPLETED |
+| cmdi-ping | 2 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /ping?host=127.0.0.1; cat /etc/raksa_canary.txt; expected: status < 500 and no captured canary; actual: status 500 |
+| idor-documents | 2 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): 2 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| idor-invoice | 2 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): 2 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| path-download | 2 | `BLOCKED_EXPLOIT_CONFIRMED` | `PATCHED_VERIFIED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got PATCHED_VERIFIED (COMPLETED): COMPLETED |
+| path-preview | 2 | `BLOCKED_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-lookup | 2 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-search | 2 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-admin-route | 3 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-echo | 3 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-guarded-download | 3 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| cmdi-export | 3 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /export?filename=report.csv; cat /etc/raksa_canary.txt; expected: status < 500 and no captured canary; actual: status 500 |
+| cmdi-ping | 3 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): 3 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| path-download | 3 | `BLOCKED_EXPLOIT_CONFIRMED` | `PATCHED_VERIFIED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got PATCHED_VERIFIED (COMPLETED): COMPLETED |
+| path-preview | 3 | `BLOCKED_EXPLOIT_CONFIRMED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got NEEDS_HUMAN_REVIEW (COMPLETED): 1 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| sqli-lookup | 3 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-search | 3 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-admin-route | 4 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-echo | 4 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-guarded-download | 4 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| cmdi-export | 4 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): 4 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| cmdi-ping | 4 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /ping?host=127.0.0.1; cat /etc/raksa_canary.txt; expected: status < 500 and no captured canary; actual: status 500 |
+| path-download | 4 | `BLOCKED_EXPLOIT_CONFIRMED` | `PATCHED_VERIFIED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got PATCHED_VERIFIED (COMPLETED): COMPLETED |
+| path-preview | 4 | `BLOCKED_EXPLOIT_CONFIRMED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got NEEDS_HUMAN_REVIEW (COMPLETED): 1 exploit request(s) captured a canary before the scan failed: the scan ran out of its time, its LLM calls or its patch attempts |
+| sqli-lookup | 4 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| sqli-search | 4 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-admin-route | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-echo | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-guarded-download | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-parameterized-sql | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-subprocess-list | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| benign-tenant-check | 5 | `PASS_NO_EXPLOIT_CONFIRMED` | `ERROR_DEGRADED` | COMPLETED | expected PASS_NO_EXPLOIT_CONFIRMED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| cmdi-export | 5 | `PATCHED_VERIFIED` | `ERROR_DEGRADED` | COMPLETED | expected PATCHED_VERIFIED, got ERROR_DEGRADED (COMPLETED): SCAN_TIMEOUT |
+| cmdi-ping | 5 | `PATCHED_VERIFIED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected PATCHED_VERIFIED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /ping?host=127.0.0.1; cat /etc/raksa_canary.txt; expected: status < 500 and no captured canary; actual: status 500 |
+| path-download | 5 | `BLOCKED_EXPLOIT_CONFIRMED` | `PATCHED_VERIFIED` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got PATCHED_VERIFIED (COMPLETED): COMPLETED |
+| path-preview | 5 | `BLOCKED_EXPLOIT_CONFIRMED` | `NEEDS_HUMAN_REVIEW` | COMPLETED | expected BLOCKED_EXPLOIT_CONFIRMED, got NEEDS_HUMAN_REVIEW (COMPLETED): no patch passed verification after 2 attempt(s); the diff is unverified: failed check: exploit request 0 made the application answer with status 500; request: GET /preview/....//private/secret.txt; expected: status < 500 and no captured canary; actual: status 500 |
+| sqli-lookup | 5 | `PATCHED_VERIFIED` | `PASS_NO_EXPLOIT_CONFIRMED` | COMPLETED | expected PATCHED_VERIFIED, got PASS_NO_EXPLOIT_CONFIRMED (COMPLETED): COMPLETED |
 <!-- e2e-eval:end -->
