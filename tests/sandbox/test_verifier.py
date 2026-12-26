@@ -20,7 +20,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_docker_runner import image  # noqa: F401
 
 from raksa_core.baseline import BaselineResult, promote_smoke_requests
 from raksa_core.fixtures import Fixture, load_fixture
@@ -32,6 +31,7 @@ from raksa_core.sandbox.docker_runner import DockerRunner
 from raksa_core.schemas import DualOracleResult, HttpAttackSpec, HttpRequestSpec, TargetBundle
 from raksa_core.variants import build_variants
 from raksa_core.verifier import OwnerRead, patch_is_verified, verify_patch
+from tests.sandbox.test_docker_runner import image  # noqa: F401
 
 pytestmark = pytest.mark.sandbox
 

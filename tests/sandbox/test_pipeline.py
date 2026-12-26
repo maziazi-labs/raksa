@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_docker_runner import image  # noqa: F401
 
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import LLMCompletion
@@ -30,6 +29,7 @@ from raksa_core.schemas import (
 )
 from raksa_core.settings import Settings
 from raksa_core.verifier import OwnerRead
+from tests.sandbox.test_docker_runner import image  # noqa: F401
 
 pytestmark = pytest.mark.sandbox
 

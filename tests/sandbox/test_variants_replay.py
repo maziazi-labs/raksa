@@ -16,14 +16,14 @@ import tempfile
 from pathlib import Path
 
 import pytest
-import test_cmdi
-from test_cmdi import _probe, _sandbox, _wait_for_health, fixture_image  # noqa: F401
 
 from raksa_core.fixtures import load_fixture
 from raksa_core.oracles import captured_canaries
 from raksa_core.sandbox.base import CanarySet, ProbeResult
 from raksa_core.schemas import HttpAttackSpec
 from raksa_core.variants import build_variants
+from tests.sandbox import test_cmdi
+from tests.sandbox.test_cmdi import _probe, _sandbox, _wait_for_health, fixture_image  # noqa: F401
 
 pytestmark = pytest.mark.sandbox
 
