@@ -26,10 +26,13 @@ from raksa_core.sandbox.canary import generate_canaries
 from raksa_core.sandbox.docker_runner import (
     CONTAINER_USER,
     DEFAULT_IMAGE,
+    LABEL_KEY,
     PROBE_USER,
+    TMPFS,
     DockerRunner,
     DockerSession,
     _write_workdir,
+    container_name,
 )
 from raksa_core.schemas import HttpRequestSpec, TargetBundle
 
@@ -207,6 +210,92 @@ async def test_the_probe_runs_under_its_own_user(
     assert recorded, "no probe was recorded"
     for arguments in recorded:
         assert arguments[1:3] == ("--user", PROBE_USER), arguments
+
+
+async def test_the_daemon_sees_probe_uses_the_hardening_flags(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The daemon-sees probe is isolated like the target, before the target starts."""
+    recorded: list[tuple[str, ...]] = []
+    original = runner._call
+
+    async def recording(*arguments: str, **kwargs: object):
+        if arguments and arguments[0] == "run":
+            recorded.append(arguments)
+        return await original(*arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "_call", recording)
+    running = await runner.start(_bundle(), generate_canaries(Redactor()))
+    try:
+        await running.health()
+    finally:
+        await running.close()
+
+    assert len(recorded) >= 2, "no probe or target run was recorded"
+    probe, target = recorded[0], recorded[1]
+    for flag in (
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        TMPFS,
+        "--pids-limit=64",
+        "--memory=512m",
+        "--memory-swap=512m",
+        "--cpus=1",
+    ):
+        assert flag in probe, probe
+        assert flag in target, probe
+    assert "--rm" in probe, probe
+    assert f"{LABEL_KEY}=1" in probe, probe
+    assert probe[probe.index("--user") + 1] == PROBE_USER, probe
+    assert target[target.index("--user") + 1] == CONTAINER_USER, target
+
+
+async def test_the_daemon_sees_probe_pins_the_image_by_digest(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When the daemon reports a digest, the probe uses it instead of the tag."""
+    digest = "raksa-sandbox@sha256:" + "a" * 64
+    recorded: list[tuple[str, ...]] = []
+
+    async def recording(*arguments: str, **kwargs: object) -> tuple[int, bytes, bytes]:
+        recorded.append(arguments)
+        if arguments[:2] == ("image", "inspect"):
+            return 0, digest.encode(), b""
+        return 0, b"", b""
+
+    monkeypatch.setattr(runner, "_call", recording)
+    assert await runner._daemon_sees(tmp_path, container_name())
+    probes = [arguments for arguments in recorded if arguments and arguments[0] == "run"]
+    assert len(probes) == 1
+    assert digest in probes[0], probes[0]
+    assert runner.image not in probes[0], probes[0]
+
+
+async def test_the_daemon_sees_probe_uses_the_tag_when_there_is_no_digest(
+    runner: DockerRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A locally built image with no RepoDigests still runs by tag."""
+    recorded: list[tuple[str, ...]] = []
+
+    async def recording(*arguments: str, **kwargs: object) -> tuple[int, bytes, bytes]:
+        recorded.append(arguments)
+        if arguments[:2] == ("image", "inspect"):
+            return 0, b"<no value>\n", b""
+        return 0, b"", b""
+
+    monkeypatch.setattr(runner, "_call", recording)
+    assert await runner._daemon_sees(tmp_path, container_name())
+    probes = [arguments for arguments in recorded if arguments and arguments[0] == "run"]
+    assert len(probes) == 1
+    assert runner.image in probes[0], probes[0]
 
 
 async def test_the_probe_user_reads_the_probe_and_runs_the_interpreter(

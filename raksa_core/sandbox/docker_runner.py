@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404
 import tempfile
@@ -170,11 +171,12 @@ class DockerRunner:
         """
         await self._ensure_daemon()
         await self._ensure_image()
-        base = await self._shared_base()
-        workdir = _write_workdir(base, bundle, canaries)
         container = container_name()
-        redactor = Redactor.from_canary_set(canaries)
+        workdir: SandboxWorkdir | None = None
         try:
+            base = await self._shared_base(container)
+            workdir = _write_workdir(base, bundle, canaries)
+            redactor = Redactor.from_canary_set(canaries)
             await self._run_container(container, workdir, bundle)
             session = DockerSession(
                 runner=self,
@@ -187,7 +189,8 @@ class DockerRunner:
             # The daemon may still create the container of a start that was
             # cancelled, so the removal waits for it.
             self._remove_container(container, late=True)
-            workdir.remove()
+            if workdir is not None:
+                workdir.remove()
             raise
         return session
 
@@ -209,7 +212,7 @@ class DockerRunner:
                 "raksa_core/sandbox`"
             )
 
-    async def _shared_base(self) -> Path:
+    async def _shared_base(self, container: str) -> Path:
         """The directory the sandbox files live in.
 
         The daemon of Docker shares the paths of the host it runs on, and a
@@ -220,7 +223,7 @@ class DockerRunner:
             return self._base
         for candidate in _base_candidates():
             resolved = candidate.resolve()
-            if await self._daemon_sees(resolved):
+            if await self._daemon_sees(resolved, container):
                 self._base = resolved
                 return resolved
         raise SandboxUnavailableError(
@@ -228,21 +231,27 @@ class DockerRunner:
             f"set {WORKDIR_ENV} to a directory the daemon shares"
         )
 
-    async def _daemon_sees(self, base: Path) -> bool:
+    async def _daemon_sees(self, base: Path, container: str) -> bool:
         """Whether the daemon can see the files of a directory."""
         probe = base / f".raksa-probe-{uuid.uuid4().hex}"
         try:
             probe.mkdir(parents=True, exist_ok=True)
             (probe / "probe.txt").write_text("ok", encoding="utf-8")
+            # The probe runs as PROBE_USER, so a restrictive host umask must
+            # not make the mount unreadable to it.
+            os.chmod(probe, 0o755)  # noqa: S103  # nosec B103
+            os.chmod(probe / "probe.txt", 0o644)
             code, _, _ = await self._call(
                 "run",
                 "--rm",
-                "--network=none",
+                *_isolation_arguments(PROBE_USER),
+                "--label",
+                f"{LABEL_SANDBOX}={container}",
                 "--volume",
                 f"{probe}:/probe:ro",
                 "--entrypoint",
                 "python",
-                self._image,
+                await self._pinned_image(),
                 "-c",
                 "import os, sys; sys.exit(0 if os.path.isfile('/probe/probe.txt') else 1)",
             )
@@ -251,6 +260,22 @@ class DockerRunner:
         finally:
             shutil.rmtree(probe, ignore_errors=True)
         return code == 0
+
+    async def _pinned_image(self) -> str:
+        """The image by digest when the daemon knows one, else the configured image.
+
+        A digest keeps the probe on the image that `_ensure_image` checked, even
+        if the tag is repointed before the probe runs.
+        """
+        if "@sha256:" in self._image:
+            return self._image
+        code, out, _ = await self._call(
+            "image", "inspect", "--format", "{{index .RepoDigests 0}}", self._image
+        )
+        candidate = out.decode("utf-8", errors="replace").strip()
+        if code == 0 and re.fullmatch(r".+@sha256:[0-9a-f]{64}", candidate):
+            return candidate
+        return self._image
 
     def _run_arguments(
         self,
@@ -269,24 +294,9 @@ class DockerRunner:
             "--detach",
             "--name",
             container,
-            "--label",
-            f"{LABEL_KEY}=1",
+            *_isolation_arguments(CONTAINER_USER),
             "--label",
             f"{LABEL_SANDBOX}={container}",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--read-only",
-            "--tmpfs",
-            TMPFS,
-            "--pids-limit=64",
-            "--user",
-            CONTAINER_USER,
-            "--memory=512m",
-            "--memory-swap=512m",
-            "--cpus=1",
-            "--workdir",
-            WORKDIR,
             "--env",
             "PYTHONPATH=/app",
             "--env",
@@ -543,6 +553,32 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
 def container_name() -> str:
     """The name of the container of one sandbox."""
     return f"raksa-sandbox-{uuid.uuid4().hex[:12]}"
+
+
+def _isolation_arguments(user: str) -> list[str]:
+    """The flags that harden every container the runner starts.
+
+    The daemon-sees probe and the target share them: even a probe is untrusted
+    code when the image has been replaced.
+    """
+    return [
+        "--label",
+        f"{LABEL_KEY}=1",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        TMPFS,
+        "--pids-limit=64",
+        "--user",
+        user,
+        "--memory=512m",
+        "--memory-swap=512m",
+        "--cpus=1",
+        "--workdir",
+        WORKDIR,
+    ]
 
 
 def _base_candidates() -> list[Path]:
