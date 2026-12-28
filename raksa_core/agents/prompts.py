@@ -98,11 +98,17 @@ Rules for the edits:
   tidy code that the fix does not need.
 - Keep the names of functions, routes and parameters, and keep the shape of
   every response: the same status codes, fields and types for a valid request.
+- A request with input that the route rejects gets a 4xx response, never an
+  unhandled exception: raise an HTTP error with a 4xx status instead of
+  letting a bad request become a 500.
 - Add no new dependency. Use the standard library and the packages that the
   source already imports.
 - Fix the cause, not the sample: do not filter, block or match the specific
   payload of the exploit. Use the safe form of the call, such as a bound
   parameter, a checked path or an ownership check.
+- When request input reaches a shell command, quote the input (for example
+  with `shlex.quote`) and keep the command it wraps, so the tool still runs
+  as it did before.
 - Close every confirmed sink. A flagged sink that is not confirmed stays as it
   is unless the fix needs it.
 
