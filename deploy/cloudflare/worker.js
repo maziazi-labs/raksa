@@ -69,7 +69,11 @@ export class RaksaContainer extends DurableObject {
       forwarded.headers.set("x-forwarded-for", clientIp);
     }
     try {
-      return await container.getTcpPort(PORT).fetch(forwarded);
+      const response = await container.getTcpPort(PORT).fetch(forwarded);
+      if (response.status >= 500) {
+        this.readyUntil = 0;
+      }
+      return response;
     } catch (error) {
       // The API process can die while the container itself is still running.
       this.readyUntil = 0;
