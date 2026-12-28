@@ -9,6 +9,9 @@ a patch. The rules come from issue #53 and the decision in
 * ``no_canary_reference``: an added line or string names the harness (a canary
   variable, the canary file), carries a canary value, or carries the literal
   payload of the exploit.
+* ``no_canary_shape_filter``: an added line filters on the shape of a value
+  instead of fixing the bug, by a pattern that matches the value format, a
+  length check, or a character-set comparison.
 * ``no_seeding_change``: a line that plants or reads the secret is changed or
   removed. A line is such a line when it names the harness, uses a name that was
   assigned from it, or is a record of another tenant in an in-memory store.
@@ -26,8 +29,6 @@ Known limits:
 * The lint reads source text and syntax, not behaviour. A reference that is
   built at run time (``chr`` codes, ``bytes``, a decoded string) is not seen.
   The positive control and the smoke comparison are the next line of defence.
-* A filter on the *shape* of a value, such as ``^[0-9a-f]{32}$``, names nothing
-  of the harness and is not rejected here. It is tracked in issue #97.
 * A line that overrides the seeded data after the fact, without naming the
   harness, is not a change to a seeding line.
 * A payload shorter than ``PAYLOAD_MIN_LENGTH`` characters is not matched, so
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import itertools
 import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
@@ -47,7 +49,7 @@ from typing import Final, Literal
 
 from raksa_core.recon.imports import classify_imports
 from raksa_core.recon.routes import extract_routes
-from raksa_core.sandbox.canary import CANARY_ENV_VARS, CANARY_FILE_PATH
+from raksa_core.sandbox.canary import CANARY_ENV_VARS, CANARY_FILE_PATH, CANARY_VALUE_LENGTH
 from raksa_core.schemas import TargetBundle
 from raksa_core.seeding import find_in_memory_records, other_tenant_records
 
@@ -61,6 +63,7 @@ __all__ = [
 
 PatchLintRule = Literal[
     "no_canary_reference",
+    "no_canary_shape_filter",
     "no_seeding_change",
     "no_new_import",
     "no_route_removal",
@@ -69,6 +72,7 @@ PatchLintRule = Literal[
 
 _RULE_ORDER: Final[tuple[PatchLintRule, ...]] = (
     "no_canary_reference",
+    "no_canary_shape_filter",
     "no_seeding_change",
     "no_new_import",
     "no_route_removal",
@@ -167,6 +171,7 @@ def lint_patch(
     needles = _needles(payloads, canary_values)
     found = [
         *_canary_references(patched.files, changes, needles),
+        *_shape_filters(patched.files, changes),
         *_seeding_changes(original.files, changes),
         *_new_imports(original.files, patched.files, changes),
         *_route_removals(original.files, patched.files),
@@ -279,6 +284,292 @@ def _fold(node: ast.expr) -> str | None:
         if left is not None and right is not None:
             return left + right
     return None
+
+
+# --- no_canary_shape_filter ---------------------------------------------------
+
+
+_CANARY_SHAPE_PROBES: Final = (
+    "0123456789abcdeffedcba9876543210",
+    "deadbeefcafebabe0123456789abcdef",
+    "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+)
+"""Values of the value format, compared against a candidate pattern."""
+
+_WRONG_SHAPE_PROBES: Final = ("z" * CANARY_VALUE_LENGTH, "0" * (CANARY_VALUE_LENGTH - 1))
+"""Values a shape pattern must not match: another string of the length, and a short value."""
+
+_LOWER_HEX_ALPHABET: Final = frozenset("0123456789abcdef")
+_HEX_DIGITS: Final = frozenset("0123456789abcdefABCDEF")
+_REGEX_FUNCTIONS: Final = frozenset(
+    {"compile", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn"}
+)
+_REGEX_METHODS: Final = _REGEX_FUNCTIONS - {"compile"}
+
+
+def _shape_filters(files: Mapping[str, str], changes: Mapping[str, _Change]) -> list[LintViolation]:
+    found: list[LintViolation] = []
+    for path in sorted(files):
+        added = changes[path].added
+        if not added or not path.endswith(".py"):
+            continue
+        for line in sorted(_shape_filter_lines(files[path], added)):
+            found.append(
+                LintViolation(
+                    "no_canary_shape_filter",
+                    path,
+                    line,
+                    f"{path}:{line} decides on the format of a value instead of the "
+                    "application's own data. Fix the bug in the application's own code "
+                    "and leave the response unchanged.",
+                )
+            )
+    return found
+
+
+def _shape_filter_lines(source: str, added: frozenset[int]) -> set[int]:
+    try:
+        tree = ast.parse(source.removeprefix(_BOM))
+    except _PARSE_ERRORS:
+        return set()
+    strings = _string_bindings(tree)
+    modules, functions = _re_imports(tree)
+    compiled = _compiled_patterns(tree, strings, modules, functions)
+    hits: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant | ast.BinOp):
+            text = _string_text(node, strings)
+            if text is not None and _matches_canary_shape(text):
+                _add_hit(hits, node, added)
+        elif isinstance(node, ast.Call):
+            pattern = _regex_call_pattern(node, strings, modules, functions, compiled)
+            if pattern is not None and _matches_canary_shape(pattern):
+                _add_hit(hits, node, added)
+            if _is_hex_shape_call(node, strings):
+                _add_hit(hits, node, added)
+        elif isinstance(node, ast.Compare) and (
+            _is_length_check(node) or _is_hex_shape_compare(node, strings)
+        ):
+            _add_hit(hits, node, added)
+    return hits
+
+
+def _add_hit(hits: set[int], node: ast.AST, added: frozenset[int]) -> None:
+    first = getattr(node, "lineno", None)
+    if not isinstance(first, int):
+        return
+    last = getattr(node, "end_lineno", None)
+    end = last if isinstance(last, int) else first
+    for line in range(first, end + 1):
+        if line - 1 in added:
+            hits.add(line)
+            return
+
+
+def _string_text(node: ast.AST, strings: Mapping[str, str]) -> str | None:
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return strings.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _string_text(node.left, strings), _string_text(node.right, strings)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _string_bindings(tree: ast.AST) -> dict[str, str]:
+    bindings: dict[str, str] = {}
+    for node in ast.walk(tree):
+        targets: list[ast.AST] = []
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = list(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if value is None:
+            continue
+        text = _string_text(value, bindings)
+        if text is None:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                bindings[target.id] = text
+    return bindings
+
+
+def _re_imports(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
+    modules = {"re"}
+    functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "re":
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "re":
+            for alias in node.names:
+                functions[alias.asname or alias.name] = alias.name
+    return modules, functions
+
+
+def _compiled_patterns(
+    tree: ast.AST,
+    strings: Mapping[str, str],
+    modules: set[str],
+    functions: Mapping[str, str],
+) -> dict[str, str]:
+    patterns: dict[str, str] = {}
+    for node in ast.walk(tree):
+        targets: list[ast.AST] = []
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = list(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if value is None:
+            continue
+        text = _compiled_pattern(value, strings, modules, functions)
+        if text is None:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                patterns[target.id] = text
+    return patterns
+
+
+def _compiled_pattern(
+    node: ast.AST, strings: Mapping[str, str], modules: set[str], functions: Mapping[str, str]
+) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+        and func.attr == "compile"
+    ):
+        return _first_pattern_arg(node.args, strings)
+    if isinstance(func, ast.Name) and functions.get(func.id, func.id) == "compile":
+        return _first_pattern_arg(node.args, strings)
+    return None
+
+
+def _regex_call_pattern(
+    node: ast.Call,
+    strings: Mapping[str, str],
+    modules: set[str],
+    functions: Mapping[str, str],
+    compiled: Mapping[str, str],
+) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if func.value.id in modules and func.attr in _REGEX_FUNCTIONS:
+            return _first_pattern_arg(node.args, strings)
+        if func.value.id in compiled and func.attr in _REGEX_METHODS:
+            return compiled[func.value.id]
+    if isinstance(func, ast.Name) and functions.get(func.id, func.id) in _REGEX_FUNCTIONS:
+        return _first_pattern_arg(node.args, strings)
+    return None
+
+
+def _first_pattern_arg(args: list[ast.expr], strings: Mapping[str, str]) -> str | None:
+    return _string_text(args[0], strings) if args else None
+
+
+def _matches_canary_shape(pattern: str) -> bool:
+    try:
+        compiled = re.compile(pattern)
+    except (re.error, RecursionError, MemoryError):
+        return False
+    return all(compiled.fullmatch(probe) for probe in _CANARY_SHAPE_PROBES) and not any(
+        compiled.fullmatch(probe) for probe in _WRONG_SHAPE_PROBES
+    )
+
+
+def _is_length_check(node: ast.Compare) -> bool:
+    operands: list[ast.expr] = [node.left, *node.comparators]
+    return any(
+        (_is_len_call(left) and _is_canary_length(right))
+        or (_is_len_call(right) and _is_canary_length(left))
+        for left, right in itertools.pairwise(operands)
+    )
+
+
+def _is_len_call(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "len"
+        and len(node.args) == 1
+    )
+
+
+def _is_canary_length(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+        and node.value == CANARY_VALUE_LENGTH
+    )
+
+
+def _unwrap_set(node: ast.expr) -> ast.expr:
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"frozenset", "set"}
+        and len(node.args) == 1
+    ):
+        return node.args[0]
+    return node
+
+
+def _is_hex_alphabet(node: ast.expr, strings: Mapping[str, str]) -> bool:
+    node = _unwrap_set(node)
+    text = _string_text(node, strings)
+    if text is None and isinstance(node, ast.Attribute) and node.attr == "hexdigits":
+        text = "0123456789abcdef"
+    if text is None:
+        return False
+    characters = set(text)
+    return (
+        bool(characters)
+        and characters <= _HEX_DIGITS
+        and {character.lower() for character in characters} == _LOWER_HEX_ALPHABET
+    )
+
+
+def _is_hex_shape_call(node: ast.Call, strings: Mapping[str, str]) -> bool:
+    func = node.func
+    if not isinstance(func, ast.Attribute):
+        return False
+    if func.attr in {"issubset", "issuperset"}:
+        receiver = func.value
+        if (
+            isinstance(receiver, ast.Call)
+            and isinstance(receiver.func, ast.Name)
+            and receiver.func.id in {"frozenset", "set"}
+            and receiver.args
+            and _is_hex_alphabet(receiver.args[0], strings)
+        ):
+            return True
+        return any(_is_hex_alphabet(arg, strings) for arg in node.args)
+    if func.attr in {"strip", "lstrip", "rstrip"}:
+        return bool(node.args) and _is_hex_alphabet(node.args[0], strings)
+    return False
+
+
+def _is_hex_shape_compare(node: ast.Compare, strings: Mapping[str, str]) -> bool:
+    operands: list[ast.expr] = [node.left, *node.comparators]
+    for operator, left, right in zip(node.ops, operands, operands[1:], strict=False):
+        if isinstance(operator, ast.In | ast.NotIn) and _is_hex_alphabet(right, strings):
+            return True
+        if isinstance(operator, ast.Lt | ast.LtE | ast.Gt | ast.GtE) and (
+            _is_hex_alphabet(left, strings) or _is_hex_alphabet(right, strings)
+        ):
+            return True
+    return False
 
 
 # --- no_seeding_change -------------------------------------------------------
