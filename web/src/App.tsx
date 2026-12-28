@@ -122,11 +122,15 @@ export function App() {
         Skip to main content
       </a>
       <header className="border-b border-zinc-300 px-4 py-4 dark:border-zinc-700 sm:px-6">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold">Raksa</h1>
             <p className="text-sm text-zinc-700 dark:text-zinc-300">
               Security gate for FastAPI services
+            </p>
+            <p className="mt-1 max-w-3xl text-sm text-zinc-700 dark:text-zinc-300">
+              Raksa attacks a FastAPI app in a sandbox, proposes a patch for a confirmed
+              exploit, and proves the patch works in a fresh sandbox.
             </p>
           </div>
           <button
@@ -144,6 +148,31 @@ export function App() {
         tabIndex={-1}
         className="mx-auto max-w-[1440px] space-y-4 p-4 sm:p-6"
       >
+        {state === "empty" && (
+          <section
+            aria-labelledby="how-a-scan-works"
+            className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <h2 id="how-a-scan-works" className="font-medium">
+              How a scan works
+            </h2>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-zinc-700 dark:text-zinc-300">
+              <li>
+                Pick a built-in fixture or paste a FastAPI file, then press{" "}
+                <strong>Run security gate</strong>.
+              </li>
+              <li>
+                Raksa runs five stages: recon finds routes and dangerous calls, attack sends
+                real requests to a sandbox, remediation proposes a patch, verification runs
+                it in a fresh sandbox, and ledger records the run.
+              </li>
+              <li>
+                The result says what was exploited, what was fixed and how the fix was
+                proven. A pass only means this run found no exploit.
+              </li>
+            </ol>
+          </section>
+        )}
         {notice !== null && (
           <div
             role="alert"

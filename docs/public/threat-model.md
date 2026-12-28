@@ -47,7 +47,7 @@ when this document and the code disagree, the code and its tests win.
 | A3 | Canary values and their integrity | The planted secret is the only proof that an exploit worked | `RAKSA_CANARY_TENANT_B`, `RAKSA_CANARY_SQLITE_SECRET`, `/etc/raksa_canary.txt`, the in-memory marker |
 | A4 | Scanned source, tenant headers and pasted code | Confidentiality of a customer's code and of other visitors' scans | Target bundle, API memory, ledger |
 | A5 | Verdict, report and ledger integrity | A false `PASS_NO_EXPLOIT_CONFIRMED` or `PATCHED_VERIFIED` is worse than a failure | `ScanResponse`, Markdown/JSON report, `.raksa/ledger.sqlite3` |
-| A6 | Public demo availability and spend | The demo runs strangers' code and pays for a model and VMs | Render service, LLM account, Daytona account |
+| A6 | Public demo availability and spend | The demo runs strangers' code and pays for a model and VMs | Cloudflare service, LLM account, Daytona account |
 | A7 | Separation between sandbox 1 (attack) and sandbox 2 (verification) | A new sandbox must have new canaries and no carried state | `raksa_core/verifier.py` |
 
 ## Trust boundaries
@@ -371,8 +371,8 @@ describe the routers as written, with their tests.
 | Only the Daytona sandbox remains, with its isolation | T1 rows and `tests/sandbox/test_isolation.py` |
 
 **Remaining risk.** The protection depends on the deployment setting
-`RAKSA_PUBLIC_DEMO=true`. That setting lives in the hosting platform (Render)
-and is not tested by the application. Without it, a self-hosted API can run
+`RAKSA_PUBLIC_DEMO=true`. That setting lives in the hosting platform (Cloudflare
+Workers) and is not tested by the application. Without it, a self-hosted API can run
 Docker on its host by design.
 
 ### W2. Exhaust the LLM, sandbox or CPU budget
@@ -616,7 +616,7 @@ because no automated test proves them:
 
 | Control or behavior | Why it is not tested | What exists instead |
 | --- | --- | --- |
-| TLS between the public visitor and the API | Terminated by the hosting platform (Render), not by Raksa | `docs/public/self-hosting.md`; the code has no TLS listener |
+| TLS between the public visitor and the API | Terminated by the hosting platform (Cloudflare), not by Raksa | `docs/public/self-hosting.md`; the code has no TLS listener |
 | Authentication of API visitors | Deliberately absent: the demo is public and has no accounts | Scan ids are 256-bit bearer tokens; `tests/unit/api/test_scans.py::test_a_new_scan_is_queued_with_an_unguessable_id` |
 | Rate-limit counters across a process restart or across several API processes | The demo runs as one process with an ephemeral ledger | Documented in `api/limits.py`; no test restarts the process and checks the counters |
 | GitHub Actions workflow permissions and fork-secret separation | No test reads `.github/workflows/raksa.yml` | The workflow file and `docs/public/github-action.md`; `permissions: {}` and `contents: read` |

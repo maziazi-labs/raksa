@@ -11,6 +11,32 @@ import type { HttpTranscript, ScanResponse, SinkInfo } from "../api/schema";
 import { DiffView } from "../components/DiffView";
 
 type Verdict = NonNullable<ScanResponse["verdict"]>;
+type OracleResult = NonNullable<ScanResponse["oracle_result"]>;
+
+function yesNo(value: boolean): string {
+  return value ? "yes" : "no";
+}
+
+function OracleChecks({ oracle }: { oracle: OracleResult }) {
+  // With nothing to compare, the flag says nothing about the app (same as the report).
+  const smoke =
+    oracle.promoted_smoke_count > 0 ? yesNo(oracle.smoke_tests_passed) : "not checked";
+  return (
+    <div className="space-y-1">
+      <h4 className="text-sm font-medium">Sandbox checks after the patch</h4>
+      <ul className="list-disc space-y-1 pl-5 text-sm">
+        <li>{`App started: ${yesNo(oracle.boot_ok)}`}</li>
+        <li>{`Health status: ${oracle.health_status}`}</li>
+        <li>{`Exploit blocked: ${yesNo(oracle.exploit_blocked)}`}</li>
+        <li>{`Planted secret leaked: ${yesNo(oracle.canary_leaked)}`}</li>
+        <li>{`Normal requests still work: ${smoke} (${oracle.promoted_smoke_count} compared)`}</li>
+        {oracle.failure_reason ? (
+          <li>{`Failure reason: ${oracle.failure_reason}`}</li>
+        ) : null}
+      </ul>
+    </div>
+  );
+}
 
 interface VerdictInfo {
   title: string;
@@ -227,26 +253,20 @@ export function VerdictPanel({ scan }: VerdictPanelProps) {
         )}
       </div>
 
-      <section aria-label="Impact card" className="space-y-2">
-        <h3 className="font-medium">Impact card</h3>
+      <section aria-labelledby="what-was-exploited-heading" className="space-y-3">
+        <h3 id="what-was-exploited-heading" className="font-medium">
+          What was exploited
+        </h3>
         {scan.impact_card ? (
-          <dl className="space-y-2 text-sm">
-            <dt className="font-medium">Risk in plain English</dt>
-            <dd>{scan.impact_card.risk_plain_english}</dd>
-            <dt className="font-medium">What the sandbox proved</dt>
-            <dd>{scan.impact_card.sandbox_proof_summary}</dd>
-            <dt className="font-medium">Why the fix is safe</dt>
-            <dd>{scan.impact_card.why_fix_is_safe}</dd>
-          </dl>
+          <div>
+            <h4 className="text-sm font-medium">Risk in plain English</h4>
+            <p className="text-sm">{scan.impact_card.risk_plain_english}</p>
+          </div>
         ) : (
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
             No impact card in this run.
           </p>
         )}
-      </section>
-
-      <section aria-label="Proof before and after" className="space-y-4">
-        <h3 className="font-medium">Proof before and after</h3>
         <div className="space-y-2">
           <h4 className="text-sm font-medium">Before the patch</h4>
           {before.length > 0 ? (
@@ -257,6 +277,49 @@ export function VerdictPanel({ scan }: VerdictPanelProps) {
             </p>
           )}
         </div>
+      </section>
+
+      <section aria-labelledby="what-was-fixed-heading" className="space-y-2">
+        <h3 id="what-was-fixed-heading" className="font-medium">
+          What was fixed
+        </h3>
+        {scan.unified_diff ? (
+          <>
+            <h4 className="text-sm font-medium">Side-by-side diff</h4>
+            <DiffView
+              diff={scan.unified_diff}
+              unverified={scan.verdict === "NEEDS_HUMAN_REVIEW"}
+            />
+          </>
+        ) : (
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">No diff in this run.</p>
+        )}
+      </section>
+
+      <section aria-labelledby="how-the-fix-was-proven-heading" className="space-y-3">
+        <h3 id="how-the-fix-was-proven-heading" className="font-medium">
+          How the fix was proven
+        </h3>
+        {scan.impact_card ? (
+          <dl className="space-y-2 text-sm">
+            <dt className="font-medium">What the sandbox proved</dt>
+            <dd>{scan.impact_card.sandbox_proof_summary}</dd>
+            <dt className="font-medium">Why the fix is safe</dt>
+            <dd>{scan.impact_card.why_fix_is_safe}</dd>
+          </dl>
+        ) : (
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            No impact card was recorded, so there is no sandbox proof summary or fix-safety
+            note.
+          </p>
+        )}
+        {scan.oracle_result ? (
+          <OracleChecks oracle={scan.oracle_result} />
+        ) : (
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            No sandbox check result in this run.
+          </p>
+        )}
         <div className="space-y-2">
           <h4 className="text-sm font-medium">After the patch</h4>
           {after.length > 0 ? (
@@ -271,21 +334,12 @@ export function VerdictPanel({ scan }: VerdictPanelProps) {
 
       <section aria-label="Unresolved sinks" className="space-y-2">
         <h3 className="font-medium">Unresolved sinks</h3>
-        <SinkList sinks={scan.unresolved_sinks ?? []} />
-      </section>
-
-      <section aria-label="Side-by-side diff" className="space-y-2">
-        <h3 className="font-medium">Side-by-side diff</h3>
-        {scan.unified_diff ? (
-          <DiffView
-            diff={scan.unified_diff}
-            unverified={scan.verdict === "NEEDS_HUMAN_REVIEW"}
-          />
-        ) : (
+        {(scan.unresolved_sinks ?? []).length > 0 && (
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            No diff in this run.
+            These flagged sinks were not attacked, so this run found nothing about them.
           </p>
         )}
+        <SinkList sinks={scan.unresolved_sinks ?? []} />
       </section>
     </section>
   );
