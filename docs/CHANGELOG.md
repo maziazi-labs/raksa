@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.1](https://github.com/maziazi-labs/raksa/compare/v0.7.0...v0.7.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **sandbox:** run the docker probe under its own uid ([#162](https://github.com/maziazi-labs/raksa/issues/162)) ([f79fa4f](https://github.com/maziazi-labs/raksa/commit/f79fa4f79e6b25e4e4603b83c63db768ee46e60a))
+
+
+### Documentation
+
+* **bench:** publish the live full-pipeline measurement ([#197](https://github.com/maziazi-labs/raksa/issues/197)) ([5e5e523](https://github.com/maziazi-labs/raksa/commit/5e5e52356ef018c5f40f8a096724fe1e5c6928b3))
+* **bench:** record per-stage latency and confirm the gate target ([#199](https://github.com/maziazi-labs/raksa/issues/199)) ([27444d8](https://github.com/maziazi-labs/raksa/commit/27444d8723fb65298ec3961a0697b256813a51ec))
+* write the threat model ([#195](https://github.com/maziazi-labs/raksa/issues/195)) ([ffced91](https://github.com/maziazi-labs/raksa/commit/ffced911331bb68e3b7127e4218cdcba47552da5))
+
 ## [0.7.0](https://github.com/maziazi-labs/raksa/compare/v0.6.0...v0.7.0) (2026-12-26)
 
 
