@@ -38,14 +38,23 @@ export class RaksaContainer extends DurableObject {
     if (!container) {
       return new Response("container is not configured", { status: 503 });
     }
-    this.starting ??= this.startAndWaitForHealth(container).finally(() => {
-      this.starting = undefined;
-    });
-    try {
-      await this.starting;
-    } catch (error) {
-      console.error("demo container did not start", error);
-      return new Response("the demo container is not ready", { status: 503 });
+    if (!container.running) {
+      this.ready = false;
+    }
+    if (!this.ready) {
+      this.starting ??= this.startAndWaitForHealth(container)
+        .then(() => {
+          this.ready = true;
+        })
+        .finally(() => {
+          this.starting = undefined;
+        });
+      try {
+        await this.starting;
+      } catch (error) {
+        console.error("demo container did not start", error);
+        return new Response("the demo container is not ready", { status: 503 });
+      }
     }
 
     const url = new URL(request.url);
