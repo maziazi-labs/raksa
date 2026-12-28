@@ -65,10 +65,16 @@ function parseDiff(diff: string): DiffRow[] {
   return rows;
 }
 
-function cellClass(changed: boolean): string {
-  return changed
-    ? "bg-rose-50 text-rose-900 dark:bg-rose-950/50 dark:text-rose-100"
-    : "text-zinc-700 dark:text-zinc-300";
+type CellKind = "unchanged" | "removed" | "added";
+
+function cellClass(kind: CellKind): string {
+  if (kind === "removed") {
+    return "bg-rose-50 text-rose-900 dark:bg-rose-950/50 dark:text-rose-100";
+  }
+  if (kind === "added") {
+    return "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-100";
+  }
+  return "text-zinc-700 dark:text-zinc-300";
 }
 
 export function DiffView({ diff, unverified = false }: DiffViewProps) {
@@ -106,10 +112,10 @@ export function DiffView({ diff, unverified = false }: DiffViewProps) {
             <tbody>
               {rows.map((row, index) => (
                 <tr key={index} className="border-b border-zinc-100 last:border-b-0 dark:border-zinc-900">
-                  <td className={`whitespace-pre-wrap break-words px-2 py-0.5 ${cellClass(row.oldChanged)}`}>
+                  <td className={`whitespace-pre-wrap break-words px-2 py-0.5 ${cellClass(row.oldChanged ? "removed" : "unchanged")}`}>
                     {row.oldChanged ? "- " : "  "}{row.oldLine ?? ""}
                   </td>
-                  <td className={`whitespace-pre-wrap break-words border-l border-zinc-200 px-2 py-0.5 dark:border-zinc-800 ${cellClass(row.newChanged)}`}>
+                  <td className={`whitespace-pre-wrap break-words border-l border-zinc-200 px-2 py-0.5 dark:border-zinc-800 ${cellClass(row.newChanged ? "added" : "unchanged")}`}>
                     {row.newChanged ? "+ " : "  "}{row.newLine ?? ""}
                   </td>
                 </tr>
