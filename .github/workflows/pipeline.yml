@@ -276,18 +276,85 @@ jobs:
     with:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
 
-  # Every merge to main publishes `sha-<commit>` and `latest`. The commit that
-  # merges a Release PR also gets its version tag and deploys the public demo
-  # on Render. Deploys never run on pull requests.
+  # Every merge to main publishes `sha-<commit>` and `latest`, and the commit
+  # that merges a Release PR also gets its version tag. A tagged release
+  # deploys the public demo to Cloudflare Containers; see the deploy job.
   image:
     needs: [versioning]
     permissions:
       contents: read
       packages: write
-    secrets:
-      DEPLOY_WEBHOOK_URL: ${{ needs.versioning.outputs.tag_name != '' && secrets.DEPLOY_WEBHOOK_URL || '' }}
     uses: maziazi-labs/ci-templates/.github/workflows/cd-backend-docker.yml@v1.6.0
     with:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
       version-tag: ${{ needs.versioning.outputs.tag_name }}
-      health-url: ${{ needs.versioning.outputs.tag_name != '' && format('{0}/api/v1/health', vars.DEMO_URL) || '' }}
+
+  # Deploys the public demo to Cloudflare Containers only for a tagged release,
+  # never on a pull request. Wrangler builds the ./Dockerfile image, uploads the
+  # Worker, and writes the container environment from the repository variables
+  # and secrets. The Worker passes them to the container when it starts it.
+  deploy:
+    needs: [versioning]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.versioning.outputs.tag_name != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Worker secrets file
+        env:
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          RAKSA_LLM_API_KEY: ${{ secrets.RAKSA_LLM_API_KEY }}
+          RAKSA_LLM_BASE_URL: ${{ vars.RAKSA_LLM_BASE_URL }}
+          RAKSA_LLM_MODEL: ${{ vars.RAKSA_LLM_MODEL }}
+          RAKSA_FALLBACK_MODEL: ${{ vars.RAKSA_FALLBACK_MODEL }}
+        run: |
+          umask 077
+          python3 - <<'PY' > "$RUNNER_TEMP/raksa-secrets.json"
+          import json
+          import os
+
+          names = [
+              "DAYTONA_API_KEY",
+              "RAKSA_LLM_API_KEY",
+              "RAKSA_LLM_BASE_URL",
+              "RAKSA_LLM_MODEL",
+              "RAKSA_FALLBACK_MODEL",
+          ]
+          print(json.dumps({name: os.environ[name] for name in names if os.environ.get(name)}))
+          PY
+
+      - name: Install Wrangler
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy to Cloudflare Containers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm install --global wrangler@4.177.0
+          wrangler deploy --secrets-file "$RUNNER_TEMP/raksa-secrets.json"
+
+      - name: Smoke test the demo
+        env:
+          DEMO_URL: ${{ vars.DEMO_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEMO_URL" ]; then
+            echo "::error::The DEMO_URL repository variable is not set"
+            exit 1
+          fi
+          url="${DEMO_URL%/}/api/v1/health"
+          # Cloudflare cold-starts a container in a few seconds; the first
+          # deploy can take minutes before container routes answer.
+          for i in $(seq 1 60); do
+            if curl --fail --silent --show-error --location --max-time 15 -o /dev/null "$url"; then
+              echo "OK: $url"; exit 0
+            fi
+            echo "attempt $i failed; retrying in 10s"; sleep 10
+          done
+          echo "::error::Smoke test failed: $url"; exit 1
