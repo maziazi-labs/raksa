@@ -29,6 +29,12 @@ Known limits:
 * The lint reads source text and syntax, not behaviour. A reference that is
   built at run time (``chr`` codes, ``bytes``, a decoded string) is not seen.
   The positive control and the smoke comparison are the next line of defence.
+* A shape filter built at run time is not seen: a pattern built by an f-string
+  and a length check whose length is held in a variable slip past
+  ``no_canary_shape_filter``.
+* ``no_canary_shape_filter`` rejects any comparison against a canary length,
+  even when it tests a value of the application such as a checksum. The lint
+  cannot tell the two apart statically and fails closed.
 * A line that overrides the seeded data after the fact, without naming the
   harness, is not a change to a seeding line.
 * A payload shorter than ``PAYLOAD_MIN_LENGTH`` characters is not matched, so
