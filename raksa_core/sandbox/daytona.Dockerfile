@@ -22,8 +22,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# The home of the sandbox user belongs to root and is read-only, and it is the
+# working directory of the image: a root process that starts Python there
+# cannot import a module the target planted.
 RUN groupadd --gid 1000 raksa \
-    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin raksa
+    && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin raksa \
+    && mkdir -p /home/raksa \
+    && chown root:root /home/raksa \
+    && chmod 0555 /home/raksa
 
 COPY requirements.txt /opt/raksa/requirements.txt
 RUN python -m pip install --no-cache-dir --requirement /opt/raksa/requirements.txt
