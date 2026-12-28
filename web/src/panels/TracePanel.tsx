@@ -30,6 +30,17 @@ const STAGE_ORDER = [
   "ledger",
 ] as const satisfies readonly StageName[];
 
+/** Plain-language description of each stage, mirroring the pipeline in the README. */
+const STAGE_HELP: Record<StageName, string> = {
+  recon: "Finds routes and dangerous calls without a model.",
+  attack:
+    "Sends real requests to the sandbox; a planted secret in a response confirms an exploit.",
+  remediation: "Proposes a patch that removes the exploit.",
+  verification:
+    "Runs the patch in a fresh sandbox; the exploit must fail and the requests that worked before must still work.",
+  ledger: "Stores the run in the hash-chained audit log.",
+};
+
 const STATUS_DISPLAY: Record<StageStatus, { icon: string; tone: string }> = {
   PENDING: { icon: "○", tone: "text-zinc-600 dark:text-zinc-400" },
   RUNNING: { icon: "◐", tone: "text-blue-700 dark:text-blue-300" },
@@ -242,19 +253,19 @@ export function TracePanel({ scan }: TracePanelProps) {
               <th scope="col" className="py-2 pr-4 font-medium">
                 Stage
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">
                 Status
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">
                 Latency
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">
                 Model
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">
                 Input tokens
               </th>
-              <th scope="col" className="py-2 font-medium">
+              <th scope="col" className="whitespace-nowrap py-2 font-medium">
                 Output tokens
               </th>
             </tr>
@@ -272,8 +283,11 @@ export function TracePanel({ scan }: TracePanelProps) {
                 >
                   <th scope="row" className="py-2 pr-4 font-mono font-normal">
                     {stage}
+                    <span className="mt-1 block font-sans text-xs text-zinc-600 dark:text-zinc-400">
+                      {STAGE_HELP[stage]}
+                    </span>
                     {trace?.detail ? (
-                      <span className="mt-1 block break-words font-sans text-xs text-zinc-600 dark:text-zinc-400">
+                      <span className="mt-1 block break-words font-sans text-xs text-zinc-700 dark:text-zinc-300">
                         {trace.detail}
                       </span>
                     ) : null}
@@ -288,14 +302,16 @@ export function TracePanel({ scan }: TracePanelProps) {
                       </span>
                     ) : null}
                   </td>
-                  <td className="py-2 pr-4 font-mono">
+                  <td className="whitespace-nowrap py-2 pr-4 font-mono">
                     {trace?.latency_ms != null ? `${trace.latency_ms} ms` : null}
                   </td>
-                  <td className="break-all py-2 pr-4 font-mono">{trace?.model ?? null}</td>
-                  <td className="py-2 pr-4 font-mono">
+                  <td className="whitespace-nowrap py-2 pr-4 font-mono">
+                    {trace?.model ?? null}
+                  </td>
+                  <td className="whitespace-nowrap py-2 pr-4 font-mono">
                     {trace?.input_tokens != null ? trace.input_tokens : null}
                   </td>
-                  <td className="py-2 font-mono">
+                  <td className="whitespace-nowrap py-2 font-mono">
                     {trace?.output_tokens != null ? trace.output_tokens : null}
                   </td>
                 </tr>

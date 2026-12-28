@@ -107,6 +107,7 @@ test("lists fixtures with class and description, and one click shows its source"
   const benign = screen.getByRole("button", { name: /Benign echo/ });
   expect(benign.textContent).toContain("Benign");
   expect(benign.textContent).toContain("Returns the query string unchanged.");
+  expect(screen.getByText(/vulnerable on purpose/)).toBeTruthy();
   expect(editor().value).toBe("");
 
   fireEvent.click(idor);
