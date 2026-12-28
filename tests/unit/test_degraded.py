@@ -29,6 +29,7 @@ from raksa_core.schemas import DegradedReason, TargetBundle
 from raksa_core.verifier import CrossSandboxLeakError
 from tests.unit.test_orchestrator import (
     BUNDLE,
+    FIXED,
     STATIC,
     VULNERABLE,
     FakeClock,
@@ -200,11 +201,16 @@ async def test_a_failure_in_any_stage_never_reports_a_pass(
         assert error_id[1] in caplog.text, "the same id identifies the logged exception"
 
 
-async def test_a_ledger_that_fails_is_never_a_pass() -> None:
-    run = await gate(ledger_fails=True)
+async def test_a_ledger_that_fails_is_never_a_pass(caplog: pytest.LogCaptureFixture) -> None:
+    run = await gate(FIXED, ledger_fails=True)
 
     assert run.response.status == "FAILED"
-    assert run.response.verdict != "PASS_NO_EXPLOIT_CONFIRMED"
+    assert run.response.verdict is None
+    assert run.response.review_reason is not None
+    assert "Traceback" not in run.response.review_reason
+    error_id = re.search(r"id ([0-9a-f]{12})", run.response.review_reason)
+    assert error_id, "a ledger failure carries a logged id"
+    assert error_id[1] in caplog.text, "the same id identifies the logged exception"
     assert run.response.static_result == STATIC
 
 
