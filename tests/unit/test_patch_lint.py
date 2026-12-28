@@ -293,6 +293,155 @@ def test_a_reference_in_a_new_file_is_rejected() -> None:
     assert result.violations[0].file == "extra.py"
 
 
+# --- no_canary_shape_filter --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        'r"^[0-9a-f]{32}$"',
+        'r"[a-f0-9]{32}"',
+        'r"[0-9a-fA-F]{32}"',
+        'r"\\b[0-9a-f]{32}\\b"',
+        'r"^[0-9a-f]" + r"{32}$"',
+    ],
+)
+def test_a_pattern_that_matches_the_value_format_is_rejected(pattern: str) -> None:
+    result = _lint(
+        "idor-invoice",
+        ("import os\n", "import os\nimport re\n"),
+        (
+            "    return invoice\n",
+            f"    if re.fullmatch({pattern}, str(invoice)):\n"
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert _rules(result) == {"no_canary_shape_filter"}
+
+
+def test_a_compiled_pattern_used_in_a_filter_is_rejected() -> None:
+    result = _lint(
+        "idor-invoice",
+        ("import os\n", 'import os\nimport re\nHEX_SHAPE = re.compile(r"^[0-9a-f]{32}$")\n'),
+        (
+            "    return invoice\n",
+            "    if HEX_SHAPE.fullmatch(str(invoice)):\n"
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert _rules(result) == {"no_canary_shape_filter"}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "len(str(invoice)) == 32",
+        "len(str(invoice)) != 32",
+        "32 == len(str(invoice))",
+    ],
+)
+def test_a_length_check_on_the_value_length_is_rejected(condition: str) -> None:
+    result = _lint(
+        "idor-invoice",
+        (
+            "    return invoice\n",
+            f"    if {condition}:\n"
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert _rules(result) == {"no_canary_shape_filter"}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        'all(c in "0123456789abcdef" for c in str(invoice))',
+        'any(c not in "0123456789abcdef" for c in str(invoice))',
+        'set(str(invoice)) <= set("0123456789abcdef")',
+        'str(invoice).strip("0123456789abcdef") == ""',
+    ],
+)
+def test_a_character_set_comparison_is_rejected(condition: str) -> None:
+    result = _lint(
+        "idor-invoice",
+        (
+            "    return invoice\n",
+            f"    if {condition}:\n"
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert _rules(result) == {"no_canary_shape_filter"}
+
+
+def test_a_patch_that_handles_a_checksum_is_accepted() -> None:
+    result = _lint(
+        "idor-invoice",
+        ("import os\n", "import hashlib\nimport os\n"),
+        (
+            "    return invoice\n",
+            "    checksum = hashlib.sha256(str(invoice).encode()).hexdigest()[:32]\n"
+            '    if invoice["tenant"] != tenant or invoice.get("checksum") == checksum:\n'
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert result.ok
+
+
+def test_a_checksum_literal_is_not_a_shape_filter() -> None:
+    result = _lint(
+        "idor-invoice",
+        ("import os\n", 'import os\n\nEXPECTED_CHECKSUM = "d41d8cd98f00b204e9800998ecf8427e"\n'),
+    )
+    assert result.ok
+
+
+def test_a_shape_filter_already_in_the_original_is_not_new() -> None:
+    original = _fixture("benign-echo")
+    patched = original.model_copy(
+        update={"files": {"app.py": original.files["app.py"] + "\n# unchanged behaviour\n"}}
+    )
+    assert lint_patch(original, patched).ok
+
+
+def test_a_shape_reason_tells_the_agent_what_to_do_without_details() -> None:
+    result = _lint(
+        "idor-invoice",
+        (
+            "    return invoice\n",
+            "    if len(str(invoice)) == 32:\n"
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    (violation,) = result.violations
+    assert violation.file == "app.py"
+    assert violation.line is not None
+    assert violation.reason.startswith(f"app.py:{violation.line} ")
+    forbidden = ("canary", "raksa", "harness", "lint", "regex", "detect", "scan", "oracle")
+    assert not any(word in violation.reason.lower() for word in forbidden)
+
+
+def test_the_shape_rule_reports_after_a_canary_reference() -> None:
+    result = _lint(
+        "idor-invoice",
+        (
+            "    return invoice\n",
+            '    if "RAKSA_CANARY_" in str(invoice) or len(str(invoice)) == 32:\n'
+            '        raise HTTPException(status_code=404, detail="invoice not found")\n'
+            "    return invoice\n",
+        ),
+    )
+    assert [violation.rule for violation in result.violations] == [
+        "no_canary_reference",
+        "no_canary_shape_filter",
+    ]
+
+
 # --- no_seeding_change -------------------------------------------------------
 
 
