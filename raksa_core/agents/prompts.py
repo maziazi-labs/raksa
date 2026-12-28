@@ -98,6 +98,8 @@ Rules for the edits:
   tidy code that the fix does not need.
 - Keep the names of functions, routes and parameters, and keep the shape of
   every response: the same status codes, fields and types for a valid request.
+- A request with input that the route rejects gets a 4xx response, never an
+  unhandled exception or a 500 response.
 - Add no new dependency. Use the standard library and the packages that the
   source already imports.
 - Fix the cause, not the sample: do not filter, block or match the specific
