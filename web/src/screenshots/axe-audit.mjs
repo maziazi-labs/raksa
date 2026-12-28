@@ -55,7 +55,15 @@ const COMPLETED = {
   scan_id: "scan-1",
   status: "COMPLETED",
   execution_mode: "LIVE_DOCKER_SANDBOX",
-  verdict: "BLOCKED_EXPLOIT_CONFIRMED",
+  verdict: "PATCHED_VERIFIED",
+  oracle_result: {
+    boot_ok: true,
+    health_status: 200,
+    exploit_blocked: true,
+    canary_leaked: false,
+    smoke_tests_passed: true,
+    promoted_smoke_count: 2,
+  },
   stages: [
     { stage: "recon", status: "COMPLETED", latency_ms: 120, model: "claude-sonnet", input_tokens: 410, output_tokens: 90 },
     { stage: "attack", status: "COMPLETED", latency_ms: 480, model: "claude-sonnet", input_tokens: 820, output_tokens: 140 },

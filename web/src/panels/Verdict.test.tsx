@@ -101,6 +101,84 @@ test("shows the impact card, proof before and after, and unresolved sinks", () =
   expect(screen.getAllByText("GET /invoices/2").length).toBeGreaterThan(0);
   expect(screen.getByText(/app\.py:12/)).toBeTruthy();
   expect(screen.getByText("db.query(Invoice)")).toBeTruthy();
+  expect(screen.getByText(/were not attacked/)).toBeTruthy();
+});
+
+test("orders the explanation as what was exploited, what was fixed and how it was proven", () => {
+  render(<VerdictPanel scan={makeScan("PATCHED_VERIFIED")} />);
+
+  const exploited = screen.getByRole("heading", { name: "What was exploited" });
+  const fixed = screen.getByRole("heading", { name: "What was fixed" });
+  const proven = screen.getByRole("heading", { name: "How the fix was proven" });
+  expect(
+    exploited.compareDocumentPosition(fixed) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    fixed.compareDocumentPosition(proven) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("shows the sandbox checks that proved the fix", () => {
+  const scan: ScanResponse = {
+    ...makeScan("PATCHED_VERIFIED"),
+    oracle_result: {
+      boot_ok: true,
+      health_status: 200,
+      exploit_blocked: true,
+      canary_leaked: false,
+      smoke_tests_passed: true,
+      promoted_smoke_count: 2,
+    },
+  };
+  render(<VerdictPanel scan={scan} />);
+
+  expect(screen.getByText("App started: yes")).toBeTruthy();
+  expect(screen.getByText("Health status: 200")).toBeTruthy();
+  expect(screen.getByText("Exploit blocked: yes")).toBeTruthy();
+  expect(screen.getByText("Planted secret leaked: no")).toBeTruthy();
+  expect(screen.getByText("Normal requests still work: yes (2 compared)")).toBeTruthy();
+});
+
+test("shows failed sandbox checks and the failure reason unconcealed", () => {
+  const scan: ScanResponse = {
+    ...makeScan("NEEDS_HUMAN_REVIEW"),
+    oracle_result: {
+      boot_ok: true,
+      health_status: 200,
+      exploit_blocked: false,
+      canary_leaked: true,
+      smoke_tests_passed: false,
+      promoted_smoke_count: 0,
+      failure_reason: "the exploit still worked",
+    },
+  };
+  render(<VerdictPanel scan={scan} />);
+
+  expect(screen.getByText("Exploit blocked: no")).toBeTruthy();
+  expect(screen.getByText("Planted secret leaked: yes")).toBeTruthy();
+  expect(screen.getByText("Normal requests still work: not checked (0 compared)")).toBeTruthy();
+  expect(screen.getByText("Failure reason: the exploit still worked")).toBeTruthy();
+});
+
+test("shows explicit empty states when the API sent no evidence", () => {
+  render(
+    <VerdictPanel
+      scan={{ scan_id: "scan-empty", status: "COMPLETED", verdict: "PASS_NO_EXPLOIT_CONFIRMED" }}
+    />,
+  );
+
+  expect(screen.getByText("No impact card in this run.")).toBeTruthy();
+  expect(screen.getByText("No before-patch proof was recorded.")).toBeTruthy();
+  expect(screen.getByText("No diff in this run.")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "No impact card was recorded, so there is no sandbox proof summary or fix-safety note.",
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText("No sandbox check result in this run.")).toBeTruthy();
+  expect(screen.getByText("No after-patch proof was recorded.")).toBeTruthy();
+  expect(screen.getByText("No unresolved sinks reported.")).toBeTruthy();
+  expect(screen.queryByText(/were not attacked/)).toBeNull();
 });
 
 test("renders a side-by-side diff and marks a NEEDS_HUMAN_REVIEW diff as not verified", () => {

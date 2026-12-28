@@ -104,6 +104,16 @@ test("renders a running trace: five stages with status, latency, model and token
   expect(screen.getByText(/The target ran in a local Docker container/)).toBeTruthy();
 });
 
+test("explains what every stage does next to the values the API reported", () => {
+  render(<TracePanel scan={scan({ stages: [stage("recon", "RUNNING")] })} />);
+
+  expect(within(rowFor("recon")).getByText(/Finds routes and dangerous calls/)).toBeTruthy();
+  expect(within(rowFor("attack")).getByText(/planted secret in a response/)).toBeTruthy();
+  expect(within(rowFor("remediation")).getByText(/Proposes a patch/)).toBeTruthy();
+  expect(within(rowFor("verification")).getByText(/fresh sandbox/)).toBeTruthy();
+  expect(within(rowFor("ledger")).getByText(/hash-chained audit log/)).toBeTruthy();
+});
+
 test("renders a skipped trace and its detail", () => {
   render(
     <TracePanel

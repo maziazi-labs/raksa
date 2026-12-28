@@ -191,11 +191,15 @@ export function TargetPanel({ scanning = false, onScanStarted }: TargetPanelProp
         Target
       </h2>
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-        Pick a fixture or paste a FastAPI file.
+        Pick a fixture or paste a FastAPI file, then press Run security gate.
       </p>
 
       <fieldset className="mt-4">
         <legend className="text-sm font-medium">Built-in fixtures</legend>
+        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+          A vulnerability tag marks a fixture that is vulnerable on purpose. Benign fixtures
+          are meant to pass.
+        </p>
         {loadingFixtures && (
           <p role="status" className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
             Loading fixtures…

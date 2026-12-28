@@ -83,6 +83,23 @@ test("renders the three dashboard panels and a keyboard skip link", () => {
   expect(document.getElementById("main")).toBeTruthy();
 });
 
+test("explains what Raksa does and how a scan works before the first scan", async () => {
+  fakeServer();
+  render(<App />);
+
+  expect(document.querySelector("header")?.textContent).toContain(
+    "Raksa attacks a FastAPI app in a sandbox",
+  );
+  const guide = screen.getByRole("region", { name: "How a scan works" });
+  expect(guide.textContent).toContain("Pick a built-in fixture or paste a FastAPI file");
+  expect(guide.textContent).toContain("what was exploited, what was fixed");
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+
+  await startFirstScan();
+  expect(await screen.findByRole("region", { name: "Trace table" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "How a scan works" })).toBeNull();
+});
+
 test("shows empty states with no invented numbers before a scan", async () => {
   fakeServer();
   render(<App />);
