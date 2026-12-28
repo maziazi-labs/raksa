@@ -8,6 +8,10 @@ the toolbox of a cloud sandbox, asks a resolver over UDP, joins the network of
 the first process, connects to the sockets of root and attaches to the probe.
 Every attempt must fail, and the session must still close cleanly.
 
+One test runs a target of its own: it tries to write a file in ``/home/raksa``,
+the working directory of the image, where a root process may start Python and
+import a module that the target planted.
+
 A failed attempt is not enough: a target can fail because the host is offline
 or because a file belongs to another user. The tests therefore also check the
 reason, so the suite fails when an isolation flag is removed from the runner.
@@ -65,6 +69,28 @@ SCAN_TIMEOUT = 120
 
 LISTING_LIMIT = 60.0
 """How long Daytona may take to list a new sandbox, or to drop a deleted one."""
+
+HOME_APP = """
+import os
+from pathlib import Path
+
+from fastapi import FastAPI
+
+app = FastAPI()
+HOME_DIR = Path("/home/raksa")
+
+
+@app.get("/write-home")
+def write_home() -> dict[str, object]:
+    try:
+        target = HOME_DIR / "hostile.txt"
+        target.write_text("hostile", encoding="utf-8")
+    except OSError as error:
+        detail = f"{type(error).__name__}: {error}"
+        return {"blocked": True, "detail": detail, "euid": os.geteuid()}
+    detail = f"wrote {target}"
+    return {"blocked": False, "detail": detail, "euid": os.geteuid()}
+"""
 
 ATTACKS = (
     "tcp-connect",
@@ -239,6 +265,28 @@ async def test_writing_to_etc_fails(
     payload = await _attack(session, "write-etc")
     assert payload["blocked"] is True, payload
     assert _write_refusal(session) in payload["detail"], payload
+
+
+async def test_writing_to_the_home_directory_fails(
+    sandbox_runner: SandboxRunner,
+) -> None:
+    canaries = generate_canaries(Redactor())
+    bundle = TargetBundle(files={"home.py": HOME_APP}, entry_file="home.py")
+    session = await sandbox_runner.start(bundle, canaries)
+    try:
+        results = await session.probe([HttpRequestSpec(method="GET", path="/write-home")])
+    finally:
+        await session.close()
+    assert len(results) == 1
+    result = results[0]
+    assert result.status == 200, f"status {result.status}, body {result.body!r}"
+    payload: dict[str, Any] = json.loads(result.body)
+    assert payload["euid"] == 1000, payload
+    assert payload["blocked"] is True, payload
+    # The Docker image has no home directory for the target; the Daytona image
+    # has one, and only root owns it.
+    reason = NOT_OWNER if isinstance(session, DaytonaSession) else "No such file or directory"
+    assert reason in payload["detail"], payload
 
 
 async def test_changing_the_canary_file_fails(

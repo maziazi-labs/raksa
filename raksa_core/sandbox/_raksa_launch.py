@@ -13,7 +13,9 @@ is root. The rules (from the issue):
 * the target runs as UID 1000 with no capability, ``no_new_privs`` and limits on
   processes, address space and file size;
 * the bundle, the canary file and the seed belong to root and are read-only for
-  the target, and the environment file is readable by root only;
+  the target, the environment file is readable by root only, and the home
+  directory of the target is owned by root and not writable, so a root process
+  of the sandbox that starts Python there cannot import a target module;
 * the launcher exits as soon as the target runs: a toolbox command that keeps a
   child in its session hangs until its timeout.
 
@@ -45,6 +47,7 @@ from typing import Final
 
 APP_DIR: Final = Path("/app")
 CANARY_FILE: Final = Path("/etc/raksa_canary.txt")
+HOME_DIR: Final = Path("/home/raksa")
 SEED_FILE: Final = Path("/tmp/seed.py")  # noqa: S108  # nosec B108
 STATE_DIR: Final = Path("/run/raksa")
 """The files of the harness. Only root can enter the directory."""
@@ -96,6 +99,10 @@ def set_modes() -> None:
     _own(APP_DIR, 0o755)
     for path in APP_DIR.rglob("*"):
         _own(path, 0o755 if path.is_dir() else 0o444)
+    # The working directory of the image. When it is gone there is nothing the
+    # target can write, because /home itself belongs to root.
+    if HOME_DIR.is_dir():
+        _own(HOME_DIR, 0o555)
 
 
 def read_env(text: str) -> dict[str, str]:
