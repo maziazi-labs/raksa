@@ -8,6 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const PORT = 8080;
 const INACTIVITY_TIMEOUT_MS = 2 * 60 * 1000;
+const READY_TTL_MS = 5 * 1000;
 const STARTUP_ATTEMPTS = 150;
 const STARTUP_RETRY_MS = 200;
 const READY_TIMEOUT_MS = 2000;
@@ -39,12 +40,12 @@ export class RaksaContainer extends DurableObject {
       return new Response("container is not configured", { status: 503 });
     }
     if (!container.running) {
-      this.ready = false;
+      this.readyUntil = 0;
     }
-    if (!this.ready) {
+    if (Date.now() >= (this.readyUntil ?? 0)) {
       this.starting ??= this.startAndWaitForHealth(container)
         .then(() => {
-          this.ready = true;
+          this.readyUntil = Date.now() + READY_TTL_MS;
         })
         .finally(() => {
           this.starting = undefined;
@@ -67,7 +68,14 @@ export class RaksaContainer extends DurableObject {
       // Overwrite the header so a visitor cannot pick its own rate-limit bucket.
       forwarded.headers.set("x-forwarded-for", clientIp);
     }
-    return container.getTcpPort(PORT).fetch(forwarded);
+    try {
+      return await container.getTcpPort(PORT).fetch(forwarded);
+    } catch (error) {
+      // The API process can die while the container itself is still running.
+      this.readyUntil = 0;
+      console.error("demo container forward failed", error);
+      return new Response("the demo container is not ready", { status: 503 });
+    }
   }
 
   async startAndWaitForHealth(container) {
@@ -94,6 +102,12 @@ export class RaksaContainer extends DurableObject {
         lastError = error;
       }
       await scheduler.wait(STARTUP_RETRY_MS);
+    }
+    try {
+      // A running container whose API process died must restart, not stay stuck.
+      await container.destroy("health check failed");
+    } catch {
+      // The container may already be stopped.
     }
     throw new Error("container did not become ready", { cause: lastError });
   }
