@@ -226,66 +226,88 @@ stderr names the runners that were not used and why, for example
 `raksa gate: sandbox LIVE_DOCKER_SANDBOX not used: ...`. A successful run
 reports `Execution mode: LIVE_DAYTONA_SANDBOX`.
 
-## The public demo on Render
+## The public demo on Cloudflare Containers
 
-Judges open a public URL without an account, so the demo runs on a Render free
-web service. The service uses the Docker runtime, builds from `./Dockerfile`,
-has auto-deploy off (only the release workflow deploys), and sets its health
-check path to `/api/v1/health`.
+Judges open a public URL without an account, so the demo runs on a Cloudflare
+Worker with one Container behind it. The Worker (`deploy/cloudflare/worker.js`)
+and `wrangler.jsonc` build the `./Dockerfile` image, start one `basic` container
+instance on demand, and proxy HTTP requests to it. The single Durable Object
+named `demo` owns the container, so every visitor shares one API process and
+its in-memory rate-limit counters.
 
-Why Render over the other no-card options, checked against vendor documentation
-on 2026-12-26. No cold-start latency number is listed here: Raksa has not
-measured one, and a cold-start request is reported apart from the latency target.
+Cloudflare Containers requires the Workers Paid plan. Checked against vendor
+documentation on 2026-12-28:
 
-| Host | Cold start | Persistent disk | Price | Card required | Source (checked) |
-| --- | --- | --- | --- | --- | --- |
-| Render Free web service | Spins down after 15 minutes without inbound traffic and spins back up on the next HTTP request | No: free services cannot attach a persistent disk; local files are lost on spin-down or redeploy | $0 for the free instance; 750 free instance-hours per workspace per month | No | [render.com/docs/free](https://render.com/docs/free) (2026-12-26) |
-| Fly.io Free plan | Machines can auto-stop when idle and restart on request | Yes: volumes give persistent data ($0.15/GB/month, up to 5 GB on Free) | $0/month with $5 of monthly usage credit; a running shared-cpu-1x 256 MB machine costs $2.19 per 30 days | Yes for ongoing free credit ($1 one-time credit without a card) | [docs.fly.io/about/pricing](https://docs.fly.io/about/pricing) (2026-12-26) |
-| Railway Free plan | Small apps sleep when idle and wake on request | Yes: volumes give persistent data (4 GB on Free) | $0/month with $5 of free usage per month | No | [docs.railway.com/reference/pricing/plans](https://docs.railway.com/reference/pricing/plans), [guides/volumes](https://docs.railway.com/guides/volumes) (2026-12-26) |
+| Item | Value | Source (checked) |
+| --- | --- | --- |
+| Plan | Workers Paid, $5 USD per month | [workers/platform/pricing](https://developers.cloudflare.com/workers/platform/pricing/) (2026-12-28) |
+| Included usage | 25 GiB-hours memory, 375 vCPU-minutes and 200 GB-hours disk per month; extra use is billed per 10ms | [containers/platform/pricing](https://developers.cloudflare.com/containers/platform/pricing/) (2026-12-28) |
+| Instance type | `basic`: 1/4 vCPU, 1 GiB memory, 4 GB disk | [containers/platform/limits](https://developers.cloudflare.com/containers/platform/limits/) (2026-12-28) |
+| Cold start | Often 1-3 seconds, depending on image size and code execution | [containers/faq](https://developers.cloudflare.com/containers/faq/) (2026-12-28) |
+| Disk | Ephemeral: a restart starts with a fresh disk from the image | [containers/faq](https://developers.cloudflare.com/containers/faq/) (2026-12-28) |
 
-### Environment on Render
+The Worker sets the container inactivity timeout to two minutes, so the
+container stops when idle and the next request starts it again.
+
+### Environment on the demo
+
+`wrangler.jsonc` sets these two variables on the Worker:
+
+```bash
+RAKSA_PUBLIC_DEMO=true
+RAKSA_LEDGER_EPHEMERAL=true
+```
+
+The deploy job passes the rest to the Worker as secrets, from repository
+variables and secrets:
 
 ```bash
 DAYTONA_API_KEY=<your Daytona key>
 RAKSA_LLM_BASE_URL=https://openrouter.ai/api/v1
 RAKSA_LLM_API_KEY=<your OpenRouter key>
 RAKSA_LLM_MODEL=<a model id OpenRouter lists>
-RAKSA_PUBLIC_DEMO=true
-RAKSA_LEDGER_EPHEMERAL=true
+RAKSA_FALLBACK_MODEL=<a model to try when the primary fails>
 ```
 
 `RAKSA_PUBLIC_DEMO=true` removes Docker from the runner candidates: the public
 demo never runs pasted code on the API host, and the demo limits apply.
 `RAKSA_LEDGER_EPHEMERAL=true` keeps the ledger in a temporary directory because
-Render free has no persistent disk, so `GET /api/v1/health` reports
+the container disk is ephemeral, so `GET /api/v1/health` reports
 `"ledger": "ephemeral"` along with `"execution_modes"`. Unknown scan ids keep
 the plain 404 of [#66](https://github.com/maziazi-labs/raksa/issues/66).
 
+The Worker overwrites `X-Forwarded-For` with the visitor address from
+`CF-Connecting-IP`, so a visitor cannot pick its own rate-limit bucket. The API
+uses the header only from a trusted proxy peer; the explicit CIDR setting is
+[#187](https://github.com/maziazi-labs/raksa/issues/187).
+
 ### Deploys and live checks
 
-The `image` job of [`.github/workflows/pipeline.yml`](../../.github/workflows/pipeline.yml)
-passes `version-tag: ${{ needs.versioning.outputs.tag_name }}`, the
-`DEPLOY_WEBHOOK_URL` secret (the Render deploy hook), and
-`health-url: ${{ vars.DEMO_URL }}/api/v1/health` only when
-`needs.versioning.outputs.tag_name` is not empty. Deploys therefore happen only
-for a tagged release, never on a pull request. A `workflow_dispatch` input
-`run-live` runs `uv run pytest tests/sandbox -m live` with the
-`DAYTONA_API_KEY` secret to check the real Daytona runner on demand.
+The `deploy` job of [`.github/workflows/pipeline.yml`](../../.github/workflows/pipeline.yml)
+runs only when `needs.versioning.outputs.tag_name` is not empty, so the demo
+deploys only for a tagged release and never on a pull request. It builds the
+`./Dockerfile` image with Wrangler, uploads the Worker and its secrets, runs
+`wrangler deploy`, and then retries `GET /api/v1/health` on `vars.DEMO_URL`
+until it answers. A `workflow_dispatch` input `run-live` runs
+`uv run pytest tests/sandbox -m live` with the `DAYTONA_API_KEY` secret to check
+the real Daytona runner on demand. The `image` job still publishes the
+container image to GHCR on every merge to main.
 
 ### Owner actions
 
-The owner creates the Render account and free web service, installs the
-secrets above plus the repository `DEPLOY_WEBHOOK_URL` secret and `DEMO_URL`
-variable, and sets a spending limit at the LLM provider. Daytona runs on free
-credits only; the global daily budget of
+The owner enables the Workers Paid plan, creates the Cloudflare API token and
+account ID, sets the repository secrets `CLOUDFLARE_API_TOKEN`,
+`CLOUDFLARE_ACCOUNT_ID`, `DAYTONA_API_KEY` and `RAKSA_LLM_API_KEY`, sets the
+repository variables `DEMO_URL`, `RAKSA_LLM_BASE_URL`, `RAKSA_LLM_MODEL` and
+`RAKSA_FALLBACK_MODEL`, and sets a spending limit at the LLM provider. After
+the first deploy, build the Daytona snapshot for the released version with
+`uv run --env-file .env python -m raksa_core.sandbox.daytona_template`.
+Daytona runs on free credits only; the global daily budget of
 [#69](https://github.com/maziazi-labs/raksa/issues/69) must merge before the
 URL is shared.
 
-There is no keep-alive: 24/7 uptime would use about 744 of Render's 750 free
-instance-hours a month for this workspace.
-[#85](https://github.com/maziazi-labs/raksa/issues/85) opens the URL a minute
-before each judging slot instead; the cold-start request is reported apart from
-the latency target.
+There is no keep-alive: the container stops after two minutes without a
+request. A cold-start request is reported apart from the latency target.
 
 ## What leaves the machine
 
