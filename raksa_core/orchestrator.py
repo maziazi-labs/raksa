@@ -640,12 +640,19 @@ class _Scan:
     @contextlib.asynccontextmanager
     async def _stage_time(self, stage: StageName) -> AsyncIterator[None]:
         """Give the stage its share of the time, and end the scan when it runs over."""
-        self._budget.check_time()
+        try:
+            self._budget.check_time()
+        except ScanTimeoutError:
+            raise ScanTimeoutError(
+                f"the {stage} stage ran out of the scan's time", stage=stage
+            ) from None
         try:
             async with asyncio.timeout(self._budget.stage_allotment(stage)):
                 yield
         except TimeoutError:
-            raise ScanTimeoutError(f"the {stage} stage used its share of the time") from None
+            raise ScanTimeoutError(
+                f"the {stage} stage used its share of the time", stage=stage
+            ) from None
 
     # --- outcomes ------------------------------------------------------------
 
@@ -658,9 +665,13 @@ class _Scan:
             detail = f"an unexpected pipeline error (id {error_id})"
             status: ScanStatus = "FAILED"
         else:
-            detail = self._redactor.redact(
-                error.review_reason if isinstance(error, DegradedError) else review_reason(reason)
-            )
+            if isinstance(error, DegradedError):
+                text = error.review_reason
+            elif isinstance(error, ScanTimeoutError) and error.stage is not None:
+                text = str(error)
+            else:
+                text = review_reason(reason)
+            detail = self._redactor.redact(text)
             status = "COMPLETED"
         if self._confirmed is not None and self._confirmed.proofs:
             finding = (
