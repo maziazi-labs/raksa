@@ -296,6 +296,8 @@ def test_the_system_prompt_gives_the_rules_of_the_issue() -> None:
         "Keep the names of functions, routes and parameters",
         "keep the shape of every response",
         "gets a 4xx response, never an unhandled exception",
+        "raise an HTTP error with a 4xx status",
+        "quote the input (for example with `shlex.quote`)",
         "Add no new dependency",
         "do not filter, block or match the specific payload",
         "never write that a patch was verified",
