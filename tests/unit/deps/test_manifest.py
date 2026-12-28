@@ -345,3 +345,57 @@ def test_prose_lines_name_no_package(tmp_path: Path) -> None:
 
     assert result.packages == []
     assert result.skipped == []
+
+
+def _swap_symlink_after_containment_check(
+    monkeypatch: pytest.MonkeyPatch, path: Path, outside: Path
+) -> None:
+    """Point ``path`` at ``outside`` right after its first ``resolve``.
+
+    The first resolve returns the inside target, so the containment check sees
+    a file inside the workspace while the next open of the symlink would reach
+    the outside file.
+    """
+    original_resolve = Path.resolve
+    swapped = False
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        nonlocal swapped
+        resolved = original_resolve(self, strict)
+        if self == path and not swapped:
+            swapped = True
+            path.unlink()
+            path.symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+
+def test_a_pyproject_symlink_swapped_after_the_check_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside = _write(tmp_path, "inside.toml", '[project]\ndependencies = ["inside-pkg"]\n')
+    path = tmp_path / "pyproject.toml"
+    path.symlink_to(inside)
+    outside = tmp_path.parent / "outside-swapped.toml"
+    outside.write_text('[project]\ndependencies = ["leaked-pkg"]\n', encoding="utf-8")
+    _swap_symlink_after_containment_check(monkeypatch, path, outside)
+
+    result = parse_pyproject(path)
+
+    assert result.packages == ["inside-pkg"]
+
+
+def test_a_requirements_symlink_swapped_after_the_check_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside = _write(tmp_path, "inside.txt", "inside-pkg\n")
+    path = tmp_path / "requirements.txt"
+    path.symlink_to(inside)
+    outside = tmp_path.parent / "outside-swapped.txt"
+    outside.write_text("leaked-pkg\n", encoding="utf-8")
+    _swap_symlink_after_containment_check(monkeypatch, path, outside)
+
+    result = parse_requirements(path)
+
+    assert result.packages == ["inside-pkg"]
