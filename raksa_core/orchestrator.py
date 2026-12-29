@@ -397,8 +397,9 @@ class _Scan:
             unresolved = result.unresolved_sinks
             completions = [result.completion]
             missing = uncovered_sinks(static.dangerous_sinks, confirmed.exploits, static.endpoints)
-            if missing and self._can_retry_attack():
-                # One extra round, for the sinks that captured no canary, never a third.
+            if missing and self._can_retry_attack(confirmed):
+                # Round one is a finding of its own: a failed extra round keeps it.
+                self._confirmed = confirmed
                 rounds = 2
                 extra = await self._llm_call(
                     lambda: generate_attack_plan(
@@ -427,6 +428,7 @@ class _Scan:
                 specs += fresh
                 responses += await _probe(session, fresh)
                 confirmed = _confirm(specs, responses, canaries, static.dangerous_sinks)
+                self._confirmed = confirmed
                 unresolved = _merge_sinks(unresolved, extra.unresolved_sinks)
                 completions.append(extra.completion)
 
@@ -446,9 +448,10 @@ class _Scan:
         )
         return confirmed, baseline
 
-    def _can_retry_attack(self) -> bool:
-        """Whether the budget allows one more attack round."""
-        return self._budget.remaining_seconds > 0 and self._budget.llm_calls_left > 0
+    def _can_retry_attack(self, confirmed: _Confirmed) -> bool:
+        """Whether the budget allows one more round and still leaves a call for the patch."""
+        reserve = 1 if confirmed.proofs else 0
+        return self._budget.remaining_seconds > 0 and self._budget.llm_calls_left > reserve
 
     def _exchanges(
         self, specs: Sequence[HttpAttackSpec], responses: Sequence[ProbeResult]

@@ -814,3 +814,50 @@ async def test_without_an_llm_call_left_the_scan_reports_round_one() -> None:
     assert len(run.llm.prompts) == 1, "no budget for a second round"
     attack = next(trace for trace in run.response.stages if trace.stage == "attack")
     assert "1 round" in (attack.detail or "")
+
+
+def _all_sinks_still_open(
+    sinks: Sequence[Any], attacks: Sequence[Any], endpoints: Sequence[Any]
+) -> list[Any]:
+    """Pretend round one left every flagged sink open, so a second round starts."""
+    return list(sinks)
+
+
+class FailingSecondAttackLLM(FakeLLM):
+    """Captures the canary in round one, then the provider fails on the second call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.attack_calls = 0
+
+    async def complete(self, *, system: str, user: str, response_model: Any) -> Any:
+        if response_model is AttackPlan:
+            self.attack_calls += 1
+            if self.attack_calls == 2:
+                self.prompts.append(user)
+                raise LLMProviderError("every configured language model failed")
+        return await super().complete(system=system, user=user, response_model=response_model)
+
+
+async def test_a_failure_in_round_two_keeps_the_finding_of_round_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(orchestrator, "uncovered_sinks", _all_sinks_still_open)
+
+    run = await gate(llm=FailingSecondAttackLLM())
+
+    assert run.response.verdict == "NEEDS_HUMAN_REVIEW"
+    assert run.response.review_reason is not None
+    assert "captured a canary before the scan failed" in run.response.review_reason
+
+
+async def test_the_second_round_keeps_the_last_llm_call_for_the_patch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(orchestrator, "uncovered_sinks", _all_sinks_still_open)
+    settings = Settings(_env_file=None, max_llm_calls=2)
+
+    run = await gate(settings=settings)
+
+    assert run.response.verdict == "PATCHED_VERIFIED"
+    assert len(run.llm.prompts) == 2, "one attack round and one patch"
