@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
 
+from raksa_core.logging import configure_logging
+
 if TYPE_CHECKING:
     import subprocess  # nosec B404
 
@@ -43,6 +45,9 @@ app = typer.Typer(
 
 ledger_app = typer.Typer(help="Inspect the audit ledger.", no_args_is_help=True)
 app.add_typer(ledger_app, name="ledger")
+
+# Install the redacting logging pipeline before any command emits.
+configure_logging()
 
 
 class _TraceWatcher(logging.Handler):
