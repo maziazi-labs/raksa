@@ -253,7 +253,9 @@ without a trace.
 ### Budgets
 
 `ScanBudget` in `raksa_core/budget.py` is the one place that decides whether the
-scan may take another step. The defaults come from `raksa_core/settings.py`.
+scan may take another step. The scan timeout, the call limit and the patch
+attempt limit are settings (`raksa_core/settings.py`); the rest are constants of
+`raksa_core/budget.py`.
 
 | Limit | Default | Where it is enforced |
 | --- | --- | --- |
