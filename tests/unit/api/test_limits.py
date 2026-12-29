@@ -14,6 +14,7 @@ from api.limits import (
     CUSTOM_SCANS_PER_HOUR,
     FIXTURE_SCANS_PER_HOUR,
     MAX_REQUEST_BODY_BYTES,
+    REJECTED_SCANS_PER_HOUR,
     REPLAY_NOTE,
     SECURITY_HEADERS,
     LimitsConfig,
@@ -301,6 +302,25 @@ def test_the_fixture_limit_is_30_per_hour(gate: FakeGate) -> None:
     assert [response.status_code for response in allowed] == [202] * FIXTURE_SCANS_PER_HOUR
     assert refused.status_code == 429
     assert int(refused.headers["retry-after"]) >= 1
+
+
+def test_a_malformed_scan_payload_is_rate_limited_without_using_the_daily_budget(
+    gate: FakeGate,
+) -> None:
+    app = make_app(limits=LimitsConfig(daily_scan_budget=1))
+    malformed = {"bundle": BUNDLE, "fixture_id": FIXTURE.spec.id}
+    with TestClient(app, client=("203.0.113.40", 40000)) as client:
+        rejected = [
+            client.post("/api/v1/scans", json=malformed) for _ in range(REJECTED_SCANS_PER_HOUR)
+        ]
+        refused = client.post("/api/v1/scans", json=malformed)
+        allowed = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+
+    assert [response.status_code for response in rejected] == [422] * REJECTED_SCANS_PER_HOUR
+    assert refused.status_code == 429
+    assert int(refused.headers["retry-after"]) >= 1
+    assert allowed.status_code == 202
+    assert len(gate.calls) == 1
 
 
 # --- daily budget and replay -----------------------------------------------------------
