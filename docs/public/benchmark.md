@@ -34,10 +34,11 @@ process (after one warm-up), and prints the median (p50) and 95th percentile
 
 All cold p95 values are below 0.3 s, well inside the two-second budget. The
 warm numbers show that the check itself scales roughly linearly with file
-size; the cold numbers are dominated by interpreter start-up and imports. A
-single cold `uv run --no-sync raksa version` on the same machine measured
-0.165 s (one-off measurement, subject to noise) for a command that does no
-check at all, matching the cold 50-line p50 of 0.165 s.
+size; the cold numbers are dominated by interpreter start-up and imports. The
+cold 50-line p50 fell from 0.199 s to 0.142 s, below the previously published
+0.165 s. A single cold `uv run --no-sync raksa version` on the same machine
+measured 0.182 s before and 0.093 s after (one-off measurements, subject to
+noise) for a command that does no check at all.
 
 ## Regression guard
 
@@ -53,14 +54,13 @@ Run the guard with:
 uv run pytest tests/unit/test_flow1_speed.py
 ```
 
-## Start-up as a follow-up
+## Start-up after lazy imports
 
-Start-up dominates the cold 50-line run, so importing the heavy recon modules
-lazily inside the `check` command would lower the smallest-file latency. That
-change is outside the write scope of this issue (it touches
-`raksa_cli/main.py`); the owner chose to publish the measurement and track
-lazy imports in [#126](https://github.com/maziazi-labs/raksa/issues/126). The
-two-second claim holds without it.
+Start-up dominated the cold 50-line run, so `raksa_cli/main.py` now imports
+the core modules inside the command that uses them, and `raksa_core/deps/pypi.py`
+imports `httpx` only when a PyPI lookup actually runs. The table above shows
+the before and after measurement for [#126](https://github.com/maziazi-labs/raksa/issues/126).
+The two-second claim holds with margin.
 
 # Flow 2 full-pipeline evaluation (live)
 
