@@ -13,6 +13,8 @@ The model decides what a request looks like. Code decides which requests stay:
   changed lines come first, so a limit cuts the old code before the new code.
 - A sink that no kept attack reaches is returned in `unresolved_sinks`, so a
   sink the plan does not test is never reported as clean.
+- A second round names only the sinks that captured no canary, and carries the
+  responses of round one inside the fence.
 """
 
 from __future__ import annotations
@@ -33,12 +35,13 @@ from raksa_core.schemas import (
     AttackPlan,
     EndpointInfo,
     HttpAttackSpec,
+    HttpTranscript,
     SinkInfo,
     StaticScanResult,
     TargetBundle,
 )
 
-__all__ = ["AttackerResult", "generate_attack_plan", "select_attacks"]
+__all__ = ["AttackerResult", "generate_attack_plan", "select_attacks", "uncovered_sinks"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,12 +62,18 @@ async def generate_attack_plan(
     credentials: Mapping[str, str] | None = None,
     resource_ids: Sequence[str] = (),
     canary_file_path: str | None = None,
+    sinks: Sequence[SinkInfo] | None = None,
+    transcripts: Sequence[HttpTranscript] = (),
 ) -> AttackerResult:
     """Ask the model for an attack plan, then cut it to the limits.
 
     `redactor` is required: it removes the secrets of the scan, such as the
     canary values and tenant B's credentials, from the prompt, whatever the
     source holds. A caller cannot forget it.
+
+    A second round passes the `sinks` that round one left open and the
+    `transcripts` of round one. Without them, the plan covers every flagged
+    sink of recon.
 
     Raises `LLMProviderError` when the provider fails, and the error of the
     sanitizer when the source cannot be made safe to send.
@@ -76,13 +85,15 @@ async def generate_attack_plan(
         resource_ids=resource_ids,
         canary_file_path=canary_file_path,
         redactor=redactor,
+        sinks=sinks,
+        transcripts=transcripts,
     )
     completion = await llm.complete(
         system=prompt.system, user=prompt.user, response_model=AttackPlan
     )
-    sinks = changed_first(recon.dangerous_sinks, bundle.changed_lines)
+    targets = changed_first(recon.dangerous_sinks if sinks is None else sinks, bundle.changed_lines)
     attacks, unresolved = select_attacks(
-        completion.output.attacks, sinks, recon.endpoints, limit=MAX_ATTACKS
+        completion.output.attacks, targets, recon.endpoints, limit=MAX_ATTACKS
     )
     plan = AttackPlan(
         attacks=attacks,
@@ -120,10 +131,18 @@ def select_attacks(
         if index not in chosen:
             chosen.append(index)
     kept = [attacks[index] for index in sorted(chosen)]
-    unresolved = [
-        sink for sink in sinks if not any(_covers(attack, sink, endpoints) for attack in kept)
+    return kept, uncovered_sinks(sinks, kept, endpoints)
+
+
+def uncovered_sinks(
+    sinks: Sequence[SinkInfo],
+    attacks: Sequence[HttpAttackSpec],
+    endpoints: Sequence[EndpointInfo],
+) -> list[SinkInfo]:
+    """The sinks that no attack in `attacks` reaches, in the order they are given."""
+    return [
+        sink for sink in sinks if not any(_covers(attack, sink, endpoints) for attack in attacks)
     ]
-    return kept, unresolved
 
 
 def _covers(attack: HttpAttackSpec, sink: SinkInfo, endpoints: Sequence[EndpointInfo]) -> bool:

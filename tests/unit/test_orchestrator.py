@@ -182,17 +182,18 @@ class FakeClock:
 
 
 class FakeLLM:
-    """Answers the attack plan of the fixture, then the proposals in order."""
+    """Answers the attack plans, then the proposals in order."""
 
     def __init__(
         self,
         proposals: Sequence[PatchProposal] | None = None,
         *,
         plan: AttackPlan | None = None,
+        plans: Sequence[AttackPlan] | None = None,
         fail: bool = False,
         explode: bool = False,
     ) -> None:
-        self.plan = plan or FIXTURE.spec.attack_plan
+        self.plans = list(plans) if plans is not None else [plan or FIXTURE.spec.attack_plan]
         self.proposals = list(proposals if proposals is not None else [fix()])
         self.fail = fail
         self.explode = explode
@@ -205,7 +206,7 @@ class FakeLLM:
         if self.explode:
             raise RuntimeError("a bug in the fake")
         if response_model is AttackPlan:
-            output: Any = self.plan
+            output: Any = self.plans.pop(0) if len(self.plans) > 1 else self.plans[0]
         else:
             output = self.proposals.pop(0) if len(self.proposals) > 1 else self.proposals[0]
         return LLMCompletion(
@@ -275,6 +276,20 @@ def _cmdi_attack() -> HttpAttackSpec:
         query={"host": "x; cat /etc/raksa_canary.txt"},
         vuln_class="cmdi",
         target_canary_type="file_canary",
+    )
+
+
+def _miss_plan() -> AttackPlan:
+    """A round one that reaches the sink and captures no canary."""
+    return AttackPlan(
+        attacks=[
+            HttpAttackSpec(
+                method="GET",
+                path="/invoices/999",
+                vuln_class="idor",
+                target_canary_type="tenant_b",
+            )
+        ]
     )
 
 
@@ -749,3 +764,100 @@ async def test_an_attack_of_a_class_that_was_not_flagged_is_not_run() -> None:
 
     sent = {request.path for request in run.runner.sessions[0].requests}
     assert "/ping" not in sent
+
+
+# --- the second attack round ------------------------------------------------------------
+
+
+async def test_the_second_round_captures_the_canary_round_one_missed() -> None:
+    run = await gate(llm=FakeLLM(plans=[_miss_plan(), FIXTURE.spec.attack_plan]))
+
+    assert run.response.verdict == "PATCHED_VERIFIED"
+    assert len(run.llm.prompts) == 3, "two attack rounds and one patch"
+    assert "/invoices/999" in run.llm.prompts[1], "the second prompt holds the miss of round one"
+    assert '"status": 404' in run.llm.prompts[1], "and the response it got"
+    attack = next(trace for trace in run.response.stages if trace.stage == "attack")
+    assert "2 round" in (attack.detail or "")
+
+
+async def test_a_benign_target_passes_and_no_third_round_starts() -> None:
+    run = await gate(FIXED)
+
+    assert run.response.verdict == "PASS_NO_EXPLOIT_CONFIRMED"
+    assert len(run.llm.prompts) == 2, "round one and one extra round, never a third"
+    attack = next(trace for trace in run.response.stages if trace.stage == "attack")
+    assert "2 round" in (attack.detail or "")
+
+
+async def test_the_second_plan_passes_the_same_attack_guard() -> None:
+    outside = HttpAttackSpec(
+        method="GET",
+        path="http://evil.test/invoices/2",
+        vuln_class="idor",
+        target_canary_type="tenant_b",
+    )
+    second = AttackPlan(attacks=[outside, *_attacks()])
+
+    run = await gate(llm=FakeLLM(plans=[_miss_plan(), second]))
+
+    sent = {request.path for request in run.runner.sessions[0].requests}
+    assert "http://evil.test/invoices/2" not in sent
+    assert run.response.verdict == "PATCHED_VERIFIED"
+
+
+async def test_without_an_llm_call_left_the_scan_reports_round_one() -> None:
+    settings = Settings(_env_file=None, max_llm_calls=1)
+
+    run = await gate(FIXED, settings=settings)
+
+    assert run.response.verdict == "PASS_NO_EXPLOIT_CONFIRMED"
+    assert len(run.llm.prompts) == 1, "no budget for a second round"
+    attack = next(trace for trace in run.response.stages if trace.stage == "attack")
+    assert "1 round" in (attack.detail or "")
+
+
+def _all_sinks_still_open(
+    sinks: Sequence[Any], attacks: Sequence[Any], endpoints: Sequence[Any]
+) -> list[Any]:
+    """Pretend round one left every flagged sink open, so a second round starts."""
+    return list(sinks)
+
+
+class FailingSecondAttackLLM(FakeLLM):
+    """Captures the canary in round one, then the provider fails on the second call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.attack_calls = 0
+
+    async def complete(self, *, system: str, user: str, response_model: Any) -> Any:
+        if response_model is AttackPlan:
+            self.attack_calls += 1
+            if self.attack_calls == 2:
+                self.prompts.append(user)
+                raise LLMProviderError("every configured language model failed")
+        return await super().complete(system=system, user=user, response_model=response_model)
+
+
+async def test_a_failure_in_round_two_keeps_the_finding_of_round_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(orchestrator, "uncovered_sinks", _all_sinks_still_open)
+
+    run = await gate(llm=FailingSecondAttackLLM())
+
+    assert run.response.verdict == "NEEDS_HUMAN_REVIEW"
+    assert run.response.review_reason is not None
+    assert "captured a canary before the scan failed" in run.response.review_reason
+
+
+async def test_the_second_round_keeps_the_last_llm_call_for_the_patch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(orchestrator, "uncovered_sinks", _all_sinks_still_open)
+    settings = Settings(_env_file=None, max_llm_calls=2)
+
+    run = await gate(settings=settings)
+
+    assert run.response.verdict == "PATCHED_VERIFIED"
+    assert len(run.llm.prompts) == 2, "one attack round and one patch"
