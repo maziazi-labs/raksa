@@ -42,7 +42,11 @@ def create_app(
     """
     resolved = settings or get_settings()
     limits_config = (
-        limits if limits is not None else (LimitsConfig() if resolved.public_demo else None)
+        limits
+        if limits is not None
+        else (
+            LimitsConfig(trusted_proxies=resolved.trusted_proxies) if resolved.public_demo else None
+        )
     )
 
     @asynccontextmanager

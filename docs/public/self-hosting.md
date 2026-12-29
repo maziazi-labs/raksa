@@ -278,8 +278,13 @@ the plain 404 of [#66](https://github.com/maziazi-labs/raksa/issues/66).
 
 The Worker overwrites `X-Forwarded-For` with the visitor address from
 `CF-Connecting-IP`, so a visitor cannot pick its own rate-limit bucket. The API
-uses the header only from a trusted proxy peer; the explicit CIDR setting is
-[#187](https://github.com/maziazi-labs/raksa/issues/187).
+reads `X-Forwarded-For` only from a peer in `RAKSA_TRUSTED_PROXY_CIDRS`
+(`127.0.0.0/8,::1/128` by default) and uses only its last entry, so a proxy
+must overwrite the header rather than pass a client's value through. The Worker
+reaches the container from the container's private network, so the hosted demo
+needs `RAKSA_TRUSTED_PROXY_CIDRS=10.0.0.0/8`; with the loopback default and no
+override, every visitor shares one hourly bucket. A self-hosted API behind a
+reverse proxy needs the same setting for the proxy's address range.
 
 ### Deploys and live checks
 
