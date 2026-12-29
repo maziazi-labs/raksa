@@ -9,7 +9,12 @@ from typer.testing import CliRunner
 from raksa_cli import main
 from raksa_cli.main import app
 from raksa_core.logging import get_logger
-from raksa_core.schemas import DependencyCheckResult, PackageStatus, StaticScanResult
+from raksa_core.schemas import (
+    BanditFinding,
+    DependencyCheckResult,
+    PackageStatus,
+    StaticScanResult,
+)
 
 runner = CliRunner()
 
@@ -221,3 +226,65 @@ def test_a_suffix_manifest_runs_the_dependency_check(
 
     assert result.exit_code == 0
     assert seen == [manifest]
+
+
+def test_a_hostile_name_and_message_leave_no_escape_byte_in_the_text_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    name = "evil\x1b]0;title\x07.py"
+    target = tmp_path / name
+    target.write_text(CLEAN)
+
+    def hostile(bundle: object) -> StaticScanResult:
+        return StaticScanResult(
+            bandit_findings=[
+                BanditFinding(
+                    file=name,
+                    line=1,
+                    test_id="B105",
+                    severity="LOW",
+                    confidence="HIGH",
+                    message="password: \x1b[2J\x1b]0;spoof\x07",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(main, "scan_bundle", hostile)
+
+    result = runner.invoke(app, ["check", str(target)], color=True)
+
+    assert result.exit_code == 1
+    assert "\x1b" not in result.stdout
+    assert "\x1b" not in result.stderr
+    assert "\x07" not in result.stdout
+    assert "evil?]0;title?.py:1 [B105] password: ?[2J?]0;spoof?" in result.stdout
+
+
+def test_a_hostile_name_in_the_not_checked_echo_is_plain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dependencies(monkeypatch)
+    name = "bad\x1b[2J.py"
+    target = tmp_path / name
+    target.write_text("def f(:\n    eval(input())\n")
+
+    result = runner.invoke(app, ["check", str(target)], color=True)
+
+    assert result.exit_code == 2
+    assert "\x1b" not in result.stdout
+    assert "\x1b" not in result.stderr
+    assert "bad?[2J.py" in result.stdout
+    assert "bad?[2J.py" in result.stderr
+
+
+def test_a_hostile_path_in_an_error_echo_is_plain(tmp_path: Path) -> None:
+    target = tmp_path / "notes\x1b[2J.txt"
+    target.write_text("hello")
+
+    result = runner.invoke(app, ["check", str(target)], color=True)
+
+    assert result.exit_code == 2
+    assert "\x1b" not in result.stdout
+    assert "\x1b" not in result.stderr
+    assert "notes?[2J.txt" in result.stderr
