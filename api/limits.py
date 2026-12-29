@@ -540,12 +540,15 @@ def _normalise(host: str) -> str:
 
     One IPv6 client usually controls a whole /64, so an IPv6 bucket is its /64
     prefix: rotating the interface address inside the prefix must not buy a new
-    hourly allowance. An IPv4 address is its own bucket.
+    hourly allowance. An IPv4 address is its own bucket, including one carried in
+    an IPv4-mapped IPv6 address.
     """
     address = _address(host)
     if address is None:
         return host
     if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped.compressed
         return IPv6Network((address, 64), strict=False).compressed
     return address.compressed
 

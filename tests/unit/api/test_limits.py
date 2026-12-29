@@ -290,6 +290,33 @@ def test_an_ipv6_prefix_does_not_evade_the_custom_limit(gate: FakeGate) -> None:
     assert other_prefix.status_code == 202
 
 
+def test_ipv4_mapped_addresses_get_distinct_buckets(gate: FakeGate) -> None:
+    app = make_app()
+    with TestClient(app, client=("127.0.0.1", 40000)) as client:
+        for _ in range(CUSTOM_SCANS_PER_HOUR):
+            assert (
+                client.post(
+                    "/api/v1/scans",
+                    json={"bundle": BUNDLE},
+                    headers={"X-Forwarded-For": "::ffff:203.0.113.5"},
+                ).status_code
+                == 202
+            )
+        same_client = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "::ffff:203.0.113.5"},
+        )
+        other_client = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "::ffff:198.51.100.9"},
+        )
+
+    assert same_client.status_code == 429
+    assert other_client.status_code == 202
+
+
 def test_the_fixture_limit_is_30_per_hour(gate: FakeGate) -> None:
     app = make_app()
     with TestClient(app, client=("203.0.113.30", 40000)) as client:
