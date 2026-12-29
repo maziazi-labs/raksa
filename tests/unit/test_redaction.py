@@ -2,6 +2,7 @@
 
 import base64
 import html
+import importlib
 import json
 import logging
 import urllib.parse
@@ -235,6 +236,29 @@ def test_a_source_file_never_reaches_a_log_record() -> None:
     assert summary["file_count"] == 1
     assert summary["files"] == ["main.py"]
     assert CANARY not in json.dumps(summary)
+
+
+@pytest.mark.parametrize(
+    ("module_name", "logger_name"),
+    [
+        ("api.main", "api.main"),
+        ("raksa_cli.main", "cli.gate"),
+        ("raksa_mcp.server", "mcp.server"),
+    ],
+)
+def test_each_entrypoint_redacts_an_exception_its_logger_writes(
+    module_name: str, logger_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    importlib.reload(importlib.import_module(module_name))
+    logger = get_logger(logger_name)
+    with scan_context("scan-6", "attack", redactor=_redactor()):
+        try:
+            raise RuntimeError(f"the target echoed {CANARY}")
+        except RuntimeError:
+            logger.exception("probe failed")
+    written = capsys.readouterr().err
+    assert CANARY not in written
+    assert CANARY_CAPTURED in written
 
 
 class _StringStream:

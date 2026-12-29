@@ -18,11 +18,14 @@ from api.limits import (
 )
 from api.scans import ScanEngine, ScanService, build_engine, router
 from raksa_core import __version__
-from raksa_core.logging import get_logger
+from raksa_core.logging import configure_logging, get_logger
 from raksa_core.sandbox.labels import ISOLATION_LABELS
 from raksa_core.settings import Settings, get_settings
 
 LOGGER = get_logger("api.main")
+
+# Install the redacting logging pipeline before the app or any logger emits.
+configure_logging()
 
 
 def create_app(

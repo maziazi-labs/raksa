@@ -24,7 +24,7 @@ from mcp.types import ToolAnnotations
 from raksa_core.ast_recon import check_dependencies, scan_bundle
 from raksa_core.deps.manifest import ManifestError
 from raksa_core.loader import LoaderError, load_target
-from raksa_core.logging import get_logger
+from raksa_core.logging import configure_logging, get_logger
 from raksa_core.schemas import DependencyCheckResult, StaticScanResult
 
 __all__ = ["ENV_WORKSPACE_ROOT", "create_server", "resolve_workspace", "serve_stdio"]
@@ -33,6 +33,10 @@ ENV_WORKSPACE_ROOT = "RAKSA_WORKSPACE_ROOT"
 """The variable that names the workspace when ``--workspace`` is not given."""
 
 LOGGER = get_logger("mcp.server")
+
+# Install the redacting logging pipeline before the server runs. It writes to stderr,
+# so nothing but the MCP protocol reaches stdout.
+configure_logging()
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 """Both tools only read files inside the workspace; neither changes anything."""
