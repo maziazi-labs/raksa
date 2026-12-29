@@ -8,6 +8,8 @@ day, written atomically; a 404 is cached for less time, because a name that
 does not exist today can be registered tomorrow.
 """
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import json
@@ -18,9 +20,7 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal, TypeGuard
-
-import httpx
+from typing import TYPE_CHECKING, Literal, TypeGuard
 
 from raksa_core.deps.manifest import (
     ManifestResult,
@@ -29,6 +29,9 @@ from raksa_core.deps.manifest import (
     parse_requirements,
 )
 from raksa_core.schemas import DependencyCheckResult, PackageStatus
+
+if TYPE_CHECKING:
+    import httpx
 
 __all__ = ["CACHE_FILE_NAME", "check_dependencies"]
 
@@ -110,6 +113,8 @@ async def _check_uncached(
     names: Sequence[str], transport: httpx.AsyncBaseTransport | None
 ) -> dict[str, CacheStatus]:
     """Look every name up on PyPI, concurrently and without any extra data."""
+    import httpx
+
     gate = asyncio.Semaphore(MAX_CONCURRENCY)
     timeout = httpx.Timeout(TIMEOUT_SECONDS)
     async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
@@ -119,6 +124,8 @@ async def _check_uncached(
 
 async def _lookup(client: httpx.AsyncClient, name: str, gate: asyncio.Semaphore) -> CacheStatus:
     """Ask PyPI whether one package exists."""
+    import httpx
+
     async with gate:
         try:
             response = await client.get(PYPI_URL.format(name=name))
