@@ -192,7 +192,7 @@ def parse_pyproject(path: Path | str, *, workspace: Path | str | None = None) ->
     if not resolved.is_relative_to(boundary):
         return ManifestResult(ignored_includes=[file.name])
     try:
-        text = file.read_text(encoding="utf-8-sig")
+        text = resolved.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         raise ManifestError(f"{file.name} cannot be read") from None
     try:
@@ -237,7 +237,7 @@ def _read_requirements(
         return True
     seen.add(resolved)
     try:
-        text = file.read_text(encoding="utf-8-sig")
+        text = resolved.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         if strict:
             raise ManifestError(f"{file.name} cannot be read") from None
