@@ -358,7 +358,8 @@ class DockerRunner:
         """
         _, out, err = await self._call("logs", "--tail", "50", container)
         text = (out + b"\n" + err).decode("utf-8", errors="replace")
-        return SandboxBootError(redactor.redact(boot_message(text)))
+        # Redacted before it is shortened: half a value is not recognised.
+        return SandboxBootError(boot_message(redactor.redact(text)))
 
     def _remove_container(self, container: str, *, late: bool = False) -> None:
         """Remove the container of the sandbox, by name and by label.

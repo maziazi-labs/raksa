@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from raksa_core.redaction import Redactor
+from raksa_core.sandbox._shared import MESSAGE_LIMIT
 from raksa_core.sandbox.base import SandboxBootError, SandboxUnavailableError
 from raksa_core.sandbox.canary import generate_canaries
 from raksa_core.sandbox.docker_runner import (
@@ -486,6 +487,36 @@ async def test_a_bundle_that_is_refused_leaves_no_file_behind(runner: DockerRunn
     with pytest.raises(SandboxBootError):
         await runner.start(bundle, generate_canaries(Redactor()))
     assert _leftover_workdirs() == []
+
+
+async def test_a_canary_near_the_message_limit_never_reaches_the_boot_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A canary split by the message limit is redacted before it is shortened."""
+    canaries = generate_canaries(Redactor())
+    canary = canaries.values["tenant_b"]
+    half = len(canary) // 2
+    long_line = f"{'x' * (MESSAGE_LIMIT - half)}{canary}{'y' * 40}"
+    start = long_line.index(canary)
+    assert start < MESSAGE_LIMIT < start + len(canary), "the canary must straddle the limit"
+    texts = [long_line, json.dumps({"error": "RuntimeError", "message": long_line})]
+    for text in texts:
+        runner = DockerRunner()
+
+        async def logs(
+            *arguments: str,
+            payload: str = text,
+            **kwargs: object,
+        ) -> tuple[int, bytes, bytes]:
+            return 0, payload.encode("utf-8"), b""
+
+        monkeypatch.setattr(runner, "_call", logs)
+        message = str(
+            await runner._boot_failure("raksa-sandbox-test", Redactor.from_canary_set(canaries))
+        )
+        assert canary not in message
+        assert canary[:half] not in message
+        assert canary[half:] not in message
 
 
 async def test_a_target_that_does_not_boot_is_a_boot_error(runner: DockerRunner) -> None:
