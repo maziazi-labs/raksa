@@ -10,9 +10,10 @@ The transitions:
 * **recon** reads the source and decides which flagged classes can be seeded. A
   target that cannot be seeded ends the run as `ERROR_DEGRADED`.
 * **attack** starts sandbox 1, promotes the benign baseline, sends the attacks
-  and their variants, and keeps what captured a canary. Nothing captured is a
-  pass, capped by the baseline. A capture with `patch=False` is
-  `BLOCKED_EXPLOIT_CONFIRMED`.
+  and their variants, and keeps what captured a canary. A flagged sink with no
+  captured canary gets one more round, with the responses of the first, as long
+  as the budget allows. Nothing captured is a pass, capped by the baseline. A
+  capture with `patch=False` is `BLOCKED_EXPLOIT_CONFIRMED`.
 * **remediation** and **verification** run once per patch attempt, as long as
   the budget allows another one. A patch that passes gate 2 is
   `PATCHED_VERIFIED`. When no attempt passes, a human has to look
@@ -46,7 +47,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass, field
 from typing import Final
 
-from raksa_core.agents.attacker import generate_attack_plan
+from raksa_core.agents.attacker import generate_attack_plan, uncovered_sinks
 from raksa_core.agents.remediator import RemediatorError, propose_patch
 from raksa_core.ast_recon import scan_bundle
 from raksa_core.attack_guard import DroppedRequest, validate_attack_plan
@@ -391,23 +392,75 @@ class _Scan:
             self._baseline = baseline
             specs = _with_variants(attacks)
             responses = await _probe(session, specs)
+            confirmed = _confirm(specs, responses, canaries, static.dangerous_sinks)
+            rounds = 1
+            unresolved = result.unresolved_sinks
+            completions = [result.completion]
+            missing = uncovered_sinks(static.dangerous_sinks, confirmed.exploits, static.endpoints)
+            if missing and self._can_retry_attack():
+                # One extra round, for the sinks that captured no canary, never a third.
+                rounds = 2
+                extra = await self._llm_call(
+                    lambda: generate_attack_plan(
+                        self._llm,
+                        self._bundle,
+                        static,
+                        redactor=self._redactor,
+                        credentials=self._credentials,
+                        resource_ids=self._resource_ids,
+                        canary_file_path=CANARY_FILE_PATH,
+                        sinks=missing,
+                        transcripts=self._exchanges(specs, responses),
+                    )
+                )
+                second = validate_attack_plan(
+                    extra.plan, routes=static.endpoints, on_drop=_log_drop
+                )
+                second_attacks = self._runnable_attacks(second.attacks, static)
+                sent = {spec.model_dump_json() for spec in specs}
+                fresh = [
+                    spec
+                    for spec in _with_variants(second_attacks)
+                    if spec.model_dump_json() not in sent
+                ]
+                attacks += second_attacks
+                specs += fresh
+                responses += await _probe(session, fresh)
+                confirmed = _confirm(specs, responses, canaries, static.dangerous_sinks)
+                unresolved = _merge_sinks(unresolved, extra.unresolved_sinks)
+                completions.append(extra.completion)
 
-        confirmed = _confirm(specs, responses, canaries, static.dangerous_sinks)
         self._confirmed = confirmed
-        self._state.unresolved_sinks = _merge_sinks(seeding_unresolved, result.unresolved_sinks)
+        self._state.unresolved_sinks = _merge_sinks(seeding_unresolved, unresolved)
         self._state.transcripts = self._transcripts(baseline, confirmed)
-        completion = result.completion
+        attack_count = len({spec.model_dump_json() for spec in attacks})
         await self._end(
             "attack",
             "COMPLETED",
-            f"{len(attacks)} attacks and {len(specs) - len(attacks)} variants sent, "
-            f"{len(confirmed.proofs)} captured a canary, "
+            f"{rounds} round(s), {attack_count} attacks and {len(specs) - attack_count} variants "
+            f"sent, {len(confirmed.proofs)} captured a canary, "
             f"{len(baseline.promoted)} benign requests promoted",
-            model=completion.model,
-            input_tokens=completion.input_tokens,
-            output_tokens=completion.output_tokens,
+            model=completions[-1].model,
+            input_tokens=_total([item.input_tokens for item in completions]),
+            output_tokens=_total([item.output_tokens for item in completions]),
         )
         return confirmed, baseline
+
+    def _can_retry_attack(self) -> bool:
+        """Whether the budget allows one more attack round."""
+        return self._budget.remaining_seconds > 0 and self._budget.llm_calls_left > 0
+
+    def _exchanges(
+        self, specs: Sequence[HttpAttackSpec], responses: Sequence[ProbeResult]
+    ) -> list[HttpTranscript]:
+        """The redacted responses of one round, for the prompt of the next one."""
+        return [
+            build_transcript(
+                response, redactor=self._redactor, phase="exploit", vuln_class=spec.vuln_class
+            )
+            for spec, response in zip(specs, responses, strict=True)
+            if 100 <= response.status <= 599
+        ]
 
     def _runnable_attacks(
         self, attacks: Sequence[HttpAttackSpec], static: StaticScanResult
@@ -878,6 +931,13 @@ def _merge_sinks(first: Sequence[SinkInfo], second: Sequence[SinkInfo]) -> list[
     for sink in [*first, *second]:
         merged.setdefault((sink.file, sink.line, sink.call), sink)
     return list(merged.values())
+
+
+def _total(counts: Sequence[int | None]) -> int | None:
+    """The sum of the token counts, or `None` when one of them is unknown."""
+    if any(count is None for count in counts):
+        return None
+    return sum(count for count in counts if count is not None)
 
 
 def _payloads(exploits: Sequence[HttpAttackSpec]) -> list[str]:
