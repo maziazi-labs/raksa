@@ -72,18 +72,13 @@ SECONDS_PER_DAY: Final = 86400.0
 REPLAY_NOTE: Final = "replay: a stored result is shown because the daily scan budget is used up"
 """The label every replayed result carries in `review_reason`."""
 
-DEFAULT_TRUSTED_PROXIES: Final[tuple[str, ...]] = (
-    "127.0.0.0/8",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "::1/128",
-    "fc00::/7",
-)
+DEFAULT_TRUSTED_PROXIES: Final[tuple[str, ...]] = ("127.0.0.0/8", "::1/128")
 """Where the reverse proxy of a container or hosting platform may run.
 
-`X-Forwarded-For` is ignored from any other peer address, so a public client
-cannot change its own rate-limit bucket with a forged header.
+Loopback only by default: a peer on a private network is not trusted unless
+`RAKSA_TRUSTED_PROXY_CIDRS` names its range. `X-Forwarded-For` is ignored from
+any other peer address, so a public client cannot change its own rate-limit
+bucket with a forged header.
 """
 
 SECURITY_HEADERS: Final[Mapping[str, str]] = {
@@ -501,7 +496,11 @@ def _address(host: str) -> _Address | None:
 
 
 def _client_ip(scope: Scope, networks: tuple[_Network, ...]) -> str:
-    """The client address, trusting `X-Forwarded-For` only from a trusted proxy."""
+    """The client address, trusting `X-Forwarded-For` only from a trusted proxy.
+
+    The proxy must overwrite the header with the client address. Only the last
+    entry counts, so a client-supplied chain cannot pick its own bucket.
+    """
     peer = scope.get("client")
     peer_host = str(peer[0]) if peer else "unknown"
     if not _is_trusted(peer_host, networks):
@@ -511,19 +510,11 @@ def _client_ip(scope: Scope, networks: tuple[_Network, ...]) -> str:
         for name, value in scope.get("headers", [])
         if name.lower() == b"x-forwarded-for"
     ]
-    if not forwarded:
-        return _normalise(peer_host)
     chain = [part.strip() for value in forwarded for part in value.split(",") if part.strip()]
     if not chain:
         return _normalise(peer_host)
-    for candidate in reversed(chain):
-        address = _address(candidate)
-        if address is None:
-            continue
-        if not _is_network_member(address, networks):
-            return _normalise(candidate)
-    first = _address(chain[0])
-    return _normalise(chain[0]) if first is not None else _normalise(peer_host)
+    last = chain[-1]
+    return _normalise(last) if _address(last) is not None else _normalise(peer_host)
 
 
 def _normalise(host: str) -> str:

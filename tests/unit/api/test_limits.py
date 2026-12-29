@@ -154,6 +154,84 @@ def test_a_forged_forwarded_for_does_not_evade_the_custom_limit(gate: FakeGate) 
     assert int(refused.headers["retry-after"]) >= 1
 
 
+def test_a_forged_header_from_an_rfc1918_peer_stays_in_the_bucket_of_the_peer(
+    gate: FakeGate,
+) -> None:
+    app = make_app()
+    with TestClient(app, client=("10.1.2.3", 40000)) as client:
+        allowed = [
+            client.post(
+                "/api/v1/scans",
+                json={"bundle": BUNDLE},
+                headers={"X-Forwarded-For": f"203.0.113.{index}"},
+            )
+            for index in range(CUSTOM_SCANS_PER_HOUR)
+        ]
+        refused = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        )
+
+    assert [response.status_code for response in allowed] == [202] * CUSTOM_SCANS_PER_HOUR
+    assert refused.status_code == 429
+
+
+def test_a_configured_proxy_range_gives_one_bucket_per_forwarded_client(
+    gate: FakeGate,
+) -> None:
+    settings = Settings(_env_file=None, public_demo=True, trusted_proxy_cidrs="10.0.0.0/8")
+    app = create_app(settings=settings, engine=make_engine())
+    with TestClient(app, client=("10.0.0.5", 40000)) as client:
+        for _ in range(CUSTOM_SCANS_PER_HOUR):
+            assert (
+                client.post(
+                    "/api/v1/scans",
+                    json={"bundle": BUNDLE},
+                    headers={"X-Forwarded-For": "198.51.100.1"},
+                ).status_code
+                == 202
+            )
+        assert (
+            client.post(
+                "/api/v1/scans",
+                json={"bundle": BUNDLE},
+                headers={"X-Forwarded-For": "198.51.100.1"},
+            ).status_code
+            == 429
+        )
+        assert (
+            client.post(
+                "/api/v1/scans",
+                json={"bundle": BUNDLE},
+                headers={"X-Forwarded-For": "198.51.100.2"},
+            ).status_code
+            == 202
+        )
+
+
+def test_only_the_last_forwarded_entry_counts(gate: FakeGate) -> None:
+    """The proxy must overwrite X-Forwarded-For; earlier entries are the client's."""
+    app = make_app()
+    with TestClient(app, client=("127.0.0.1", 40000)) as client:
+        for index in range(CUSTOM_SCANS_PER_HOUR):
+            assert (
+                client.post(
+                    "/api/v1/scans",
+                    json={"bundle": BUNDLE},
+                    headers={"X-Forwarded-For": f"203.0.113.{index}, 127.0.0.1"},
+                ).status_code
+                == 202
+            )
+        forged = client.post(
+            "/api/v1/scans",
+            json={"bundle": BUNDLE},
+            headers={"X-Forwarded-For": "203.0.113.99, 127.0.0.1"},
+        )
+
+    assert forged.status_code == 429
+
+
 def test_a_trusted_proxy_forwarded_for_selects_the_client(gate: FakeGate) -> None:
     app = make_app()
     with TestClient(app, client=("127.0.0.1", 40000)) as client:

@@ -154,6 +154,25 @@ def test_the_public_demo_accepts_every_other_preference(preference: str) -> None
     assert settings.sandbox_preference == preference
 
 
+def test_the_trusted_proxy_cidrs_default_to_loopback_only() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.trusted_proxies == ("127.0.0.0/8", "::1/128")
+
+
+def test_the_trusted_proxy_cidrs_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAKSA_TRUSTED_PROXY_CIDRS", "10.0.0.0/8, 172.16.0.0/12")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.trusted_proxies == ("10.0.0.0/8", "172.16.0.0/12")
+
+
+def test_an_invalid_trusted_proxy_cidr_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, trusted_proxy_cidrs="10.0.0.0/8,not-a-cidr")
+
+
 def test_get_settings_reads_the_environment_once(monkeypatch: pytest.MonkeyPatch) -> None:
     get_settings.cache_clear()
     monkeypatch.setenv("RAKSA_LLM_MODEL", "first/model")

@@ -9,10 +9,11 @@ reports `LLM_PROVIDER_ERROR` or falls back to a cheaper runner.
 """
 
 from functools import lru_cache
+from ipaddress import ip_network
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_serializer, model_validator
+from pydantic import Field, SecretStr, field_serializer, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SandboxPreference = Literal["auto", "daytona", "docker"]
@@ -58,6 +59,11 @@ class Settings(BaseSettings):
     )
     public_demo: bool = Field(default=False, validation_alias="RAKSA_PUBLIC_DEMO")
 
+    # --- Rate limiting ----------------------------------------------------
+    trusted_proxy_cidrs: str = Field(
+        default="127.0.0.0/8,::1/128", validation_alias="RAKSA_TRUSTED_PROXY_CIDRS"
+    )
+
     # --- Budget of one scan ----------------------------------------------
     total_scan_timeout_seconds: int = Field(
         default=60, gt=0, validation_alias="RAKSA_TOTAL_SCAN_TIMEOUT_SECONDS"
@@ -74,6 +80,24 @@ class Settings(BaseSettings):
 
     # --- Dashboard --------------------------------------------------------
     web_dist: Path = Field(default=DEFAULT_WEB_DIST, validation_alias="RAKSA_WEB_DIST")
+
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def _every_trusted_proxy_cidr_parses(cls, value: str) -> str:
+        """Reject a malformed range at start-up, not at the first request."""
+        for part in value.split(","):
+            if not part.strip():
+                continue
+            try:
+                ip_network(part.strip(), strict=False)
+            except ValueError as error:
+                raise ValueError(f"invalid trusted proxy address {part.strip()!r}") from error
+        return value
+
+    @property
+    def trusted_proxies(self) -> tuple[str, ...]:
+        """The peer ranges whose `X-Forwarded-For` header the API may trust."""
+        return tuple(part.strip() for part in self.trusted_proxy_cidrs.split(",") if part.strip())
 
     @model_validator(mode="after")
     def _the_public_demo_never_uses_docker(self) -> Self:
