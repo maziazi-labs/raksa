@@ -43,6 +43,7 @@ __all__ = [
     "DEFAULT_TRUSTED_PROXIES",
     "FIXTURE_SCANS_PER_HOUR",
     "MAX_REQUEST_BODY_BYTES",
+    "REJECTED_SCANS_PER_HOUR",
     "REPLAY_NOTE",
     "SECURITY_HEADERS",
     "Clock",
@@ -62,6 +63,9 @@ CUSTOM_SCANS_PER_HOUR: Final = 10
 
 FIXTURE_SCANS_PER_HOUR: Final = 30
 """Fixture scans allowed per IP in one rolling hour."""
+
+REJECTED_SCANS_PER_HOUR: Final = 30
+"""Malformed scan payloads allowed per IP in one rolling hour."""
 
 DAILY_SCAN_BUDGET: Final = 100
 """Scans allowed for the whole process in one UTC day."""
@@ -100,7 +104,7 @@ SECURITY_HEADERS: Final[Mapping[str, str]] = {
 Clock = Callable[[], float]
 """A source of seconds since the epoch. `time.time` in production, a fake in tests."""
 
-ScanKind = Literal["custom", "fixture"]
+ScanKind = Literal["custom", "fixture", "rejected"]
 
 _Address = IPv4Address | IPv6Address
 _Network = IPv4Network | IPv6Network
@@ -119,6 +123,7 @@ class LimitsConfig:
     max_body_bytes: int = MAX_REQUEST_BODY_BYTES
     custom_scans_per_hour: int = CUSTOM_SCANS_PER_HOUR
     fixture_scans_per_hour: int = FIXTURE_SCANS_PER_HOUR
+    rejected_scans_per_hour: int = REJECTED_SCANS_PER_HOUR
     daily_scan_budget: int = DAILY_SCAN_BUDGET
     window_seconds: float = RATE_WINDOW_SECONDS
     trusted_proxies: tuple[str, ...] = DEFAULT_TRUSTED_PROXIES
@@ -214,7 +219,11 @@ class DemoLimitsMiddleware:
         self._clock = clock
         self._trusted_networks = _parse_networks(config.trusted_proxies)
         self._rate = _RateLimiter(
-            {"custom": config.custom_scans_per_hour, "fixture": config.fixture_scans_per_hour},
+            {
+                "custom": config.custom_scans_per_hour,
+                "fixture": config.fixture_scans_per_hour,
+                "rejected": config.rejected_scans_per_hour,
+            },
             config.window_seconds,
             clock,
         )
@@ -254,6 +263,11 @@ class DemoLimitsMiddleware:
                     retry_after=self._rate.retry_after(client_ip, kind),
                 ),
             )
+            return
+
+        if kind == "rejected":
+            # The API rejects this payload with 422, so it never touches the budget.
+            await self.app(scope, forwarded_receive, send)
             return
 
         budget_slot = self._budget.reserve()
@@ -362,24 +376,28 @@ def _content_length(scope: Scope) -> int | None:
 
 
 def _scan_kind(scope: Scope, body: bytes) -> tuple[ScanKind, str | None] | None:
-    """Classify a scan submission from the bytes that arrived, never from headers."""
+    """Classify a scan submission from the bytes that arrived, never from headers.
+
+    A POST to the scan path that cannot name exactly one target is `rejected`:
+    it gets the generic rate limit, and the API refuses it with 422.
+    """
     if scope.get("method") != "POST" or scope.get("path", "").rstrip("/") != _SCAN_PATH:
         return None
     try:
         payload: Any = json.loads(body)
     except ValueError:
-        return None
+        return "rejected", None
     if not isinstance(payload, dict):
-        return None
+        return "rejected", None
     has_bundle = payload.get("bundle") is not None
     has_fixture = payload.get("fixture_id") is not None
     if has_bundle == has_fixture:
-        return None
+        return "rejected", None
     if has_bundle:
         return "custom", None
     fixture_id = payload.get("fixture_id")
     if not isinstance(fixture_id, str):
-        return None
+        return "rejected", None
     return "fixture", fixture_id
 
 
