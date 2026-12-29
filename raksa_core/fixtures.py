@@ -8,6 +8,7 @@ so that the repository's secret scan stays quiet: use placeholders such as
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,23 @@ from raksa_core.schemas import (
 
 FIXTURE_FILENAME = "fixture.yaml"
 APP_FILENAME = "app.py"
-DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
+
+
+def _default_fixtures_dir() -> Path:
+    """Find the fixtures next to the package in a checkout or next to the virtualenv in an image.
+
+    The Docker image installs the wheel non-editable, so the package lives in
+    site-packages and the fixtures are copied to `/app/fixtures` beside
+    `/app/.venv`.
+    """
+    checkout = Path(__file__).resolve().parent.parent / "fixtures"
+    if checkout.is_dir():
+        return checkout
+    installed = Path(sys.prefix).resolve().parent / "fixtures"
+    return installed if installed.is_dir() else checkout
+
+
+DEFAULT_FIXTURES_DIR = _default_fixtures_dir()
 
 
 class FixtureError(Exception):
