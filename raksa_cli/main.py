@@ -2,57 +2,37 @@
 
 A check that did not run exits with DEGRADED. A security gate must never report
 success for a check it did not run.
+
+Every import of the core is done inside the command that uses it, so a cold
+`raksa check` pays only for recon and `raksa version` pays almost nothing.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import shutil
-import subprocess  # nosec B404
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
 
-from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS, exit_code_for
-from raksa_cli.render import (
-    plain,
-    render_check,
-    render_check_json,
-    render_gate,
-    render_gate_json,
-    render_stage,
-)
-from raksa_core import __version__
-from raksa_core.ast_recon import check_dependencies as _check_dependencies
-from raksa_core.ast_recon import scan_bundle
-from raksa_core.deps.manifest import ManifestError
-from raksa_core.fixtures import FIXTURE_FILENAME, FixtureError, FixtureSpec, load_fixture
-from raksa_core.gitdiff import GitDiffError, fill_changed_lines
-from raksa_core.ledger import LedgerError, verify_ledger
-from raksa_core.loader import LoaderError, load_config, load_target
-from raksa_core.logging import get_logger
-from raksa_core.redaction import Redactor
-from raksa_core.report import render_json, render_markdown
-from raksa_core.sandbox.base import SandboxRunner
-from raksa_core.schemas import (
-    HttpRequestSpec,
-    ScanResponse,
-    StageTrace,
-    StaticScanResult,
-    TargetBundle,
-)
-from raksa_core.settings import Settings, get_settings
-from raksa_core.verifier import OwnerRead
-
 if TYPE_CHECKING:
-    from raksa_core.llm_client import StructuredLLM
+    import subprocess  # nosec B404
 
-LOGGER = get_logger("core.recon")
-GATE_LOGGER = get_logger("cli.gate")
+    from raksa_core.fixtures import FixtureSpec
+    from raksa_core.llm_client import StructuredLLM
+    from raksa_core.redaction import Redactor
+    from raksa_core.sandbox.base import SandboxRunner
+    from raksa_core.schemas import (
+        DependencyCheckResult,
+        HttpRequestSpec,
+        ScanResponse,
+        StageTrace,
+        StaticScanResult,
+        TargetBundle,
+    )
+    from raksa_core.settings import Settings
+    from raksa_core.verifier import OwnerRead
 
 app = typer.Typer(
     name="raksa",
@@ -98,9 +78,32 @@ class _TraceWatcher(logging.Handler):
             self.unchecked.append(name)
 
 
+def scan_bundle(bundle: TargetBundle) -> StaticScanResult:
+    """Run the static recon. The recon modules are imported on the first call."""
+    from raksa_core.ast_recon import scan_bundle as _scan_bundle
+
+    return _scan_bundle(bundle)
+
+
+async def _check_dependencies(manifest: Path) -> DependencyCheckResult:
+    """Check a manifest against PyPI. The recon modules are imported on the first call."""
+    from raksa_core.ast_recon import check_dependencies
+
+    return await check_dependencies(manifest)
+
+
+def get_settings() -> Settings:
+    """The settings of a run, imported on the first call."""
+    from raksa_core.settings import get_settings as _get_settings
+
+    return _get_settings()
+
+
 @app.command()
 def version() -> None:
     """Print the installed version."""
+    from raksa_core import __version__
+
     typer.echo(__version__)
 
 
@@ -114,6 +117,15 @@ def check(
     ] = False,
 ) -> None:
     """Run the fast, read-only static checks (Flow 1)."""
+    import asyncio
+
+    from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
+    from raksa_cli.render import render_check, render_check_json
+    from raksa_core.deps.manifest import ManifestError
+    from raksa_core.loader import LoaderError, load_target
+    from raksa_core.logging import get_logger
+    from raksa_core.schemas import StaticScanResult
+
     scan = StaticScanResult()
     trace = _TraceWatcher()
     if not _is_manifest(path):
@@ -122,11 +134,12 @@ def check(
         except (LoaderError, OSError, ValueError) as error:
             typer.echo(f"raksa check: {error}", err=True)
             raise typer.Exit(DEGRADED) from None
-        LOGGER.addHandler(trace)
+        logger = get_logger("core.recon")
+        logger.addHandler(trace)
         try:
             scan = scan_bundle(bundle)
         finally:
-            LOGGER.removeHandler(trace)
+            logger.removeHandler(trace)
 
     manifest = path if path.is_dir() or _is_manifest(path) else path.parent
     try:
@@ -193,6 +206,16 @@ def gate(
     ] = False,
 ) -> None:
     """Run the authoritative pre-merge gate (Flow 2)."""
+    import asyncio
+
+    from raksa_cli.exit_codes import DEGRADED, PASS
+    from raksa_cli.render import plain, render_gate, render_gate_json
+    from raksa_core.fixtures import FixtureError
+    from raksa_core.gitdiff import GitDiffError
+    from raksa_core.loader import LoaderError
+    from raksa_core.logging import get_logger
+    from raksa_core.redaction import Redactor
+
     if base is not None and not git_diff:
         raise typer.BadParameter("--base needs --git-diff", param_hint="--base")
     if apply and no_patch:
@@ -212,7 +235,7 @@ def gate(
         scan = asyncio.run(_run_gate(request, patch=not no_patch))
     except Exception as error:
         # An unexpected error must not leave as exit code 1: that means "blocked".
-        GATE_LOGGER.exception("raksa gate crashed")
+        get_logger("cli.gate").exception("raksa gate crashed")
         _finish_unrun(f"raksa gate: internal error ({type(error).__name__})", fail_open)
     redactor = Redactor()
     typer.echo(
@@ -243,6 +266,10 @@ class _Request:
 
 def _prepare(path: Path, *, git_diff: bool, base: str | None) -> _Request:
     """Load the target and everything the scan needs besides the bundle."""
+    from raksa_core.fixtures import FIXTURE_FILENAME, load_fixture
+    from raksa_core.gitdiff import fill_changed_lines
+    from raksa_core.loader import load_config, load_target
+
     root = path if path.is_dir() else path.parent
     owner_read: OwnerRead | None = None
     if (root / FIXTURE_FILENAME).is_file() and path.is_dir():
@@ -263,6 +290,9 @@ def _prepare(path: Path, *, git_diff: bool, base: str | None) -> _Request:
 
 def _owner_read(spec: FixtureSpec) -> OwnerRead | None:
     """The read with which tenant B sees their own secret, for the positive control."""
+    from raksa_core.schemas import HttpRequestSpec
+    from raksa_core.verifier import OwnerRead
+
     if not spec.tenant_b_headers:
         return None
     for attack in spec.attack_plan.attacks:
@@ -280,6 +310,9 @@ def _owner_read(spec: FixtureSpec) -> OwnerRead | None:
 
 def _docker_available() -> bool:
     """Ask the Docker daemon whether it answers."""
+    import shutil
+    import subprocess  # nosec B404
+
     docker = shutil.which("docker")
     if docker is None:
         return False
@@ -319,14 +352,19 @@ def _runners(settings: Settings) -> list[SandboxRunner]:
 
 
 def _progress(trace: StageTrace) -> None:
+    from raksa_cli.render import render_stage
+
     if trace.status != "PENDING":
         typer.echo(render_stage(trace), err=True)
 
 
 async def _run_gate(request: _Request, *, patch: bool) -> ScanResponse:
     """Run the pipeline with the real model, sandboxes and ledger."""
+    import tempfile
+
     from raksa_core.ledger import SqliteLedgerStore
     from raksa_core.orchestrator import run_gate
+    from raksa_core.redaction import Redactor
 
     settings = get_settings()
     ledger_path = settings.ledger_path
@@ -376,6 +414,8 @@ def _exit_code(scan: ScanResponse, *, fail_open: bool) -> int:
     A run that failed without a verdict, or that passed but could not be
     recorded, counts as degraded: a pass needs a complete run.
     """
+    from raksa_cli.exit_codes import exit_code_for
+
     verdict = scan.verdict
     if scan.status == "FAILED" and verdict in (None, "PASS_NO_EXPLOIT_CONFIRMED"):
         verdict = "ERROR_DEGRADED"
@@ -386,6 +426,8 @@ def _exit_code(scan: ScanResponse, *, fail_open: bool) -> int:
 
 def _finish_unrun(message: str, fail_open: bool) -> NoReturn:
     """End a run that could not start. Nothing was checked, so this is degraded."""
+    from raksa_cli.exit_codes import DEGRADED, PASS
+
     typer.echo(f"{message}\nnothing was checked.", err=True)
     if fail_open:
         typer.echo(
@@ -395,6 +437,8 @@ def _finish_unrun(message: str, fail_open: bool) -> NoReturn:
 
 
 def _write_report(path: Path, scan: ScanResponse, redactor: Redactor) -> bool:
+    from raksa_core.report import render_json, render_markdown
+
     text = (
         render_json(scan, redactor=redactor)
         if path.suffix.lower() == ".json"
@@ -410,6 +454,9 @@ def _write_report(path: Path, scan: ScanResponse, redactor: Redactor) -> bool:
 
 
 def _git(root: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    import shutil
+    import subprocess  # nosec B404
+
     git = shutil.which("git")
     if git is None:
         raise OSError("git is not installed")
@@ -437,6 +484,8 @@ def _worktree_problem(root: Path) -> str | None:
 
 def _apply(scan: ScanResponse, root: Path) -> None:
     """Apply the verified patch. The result is a proposal: it is not gated again."""
+    from raksa_cli.render import plain
+
     if scan.verdict != "PATCHED_VERIFIED" or not scan.unified_diff:
         typer.echo("raksa gate: --apply skipped: there is no verified patch.", err=True)
         return
@@ -467,6 +516,7 @@ def mcp(
     ] = None,
 ) -> None:
     """Start the MCP server over stdio."""
+    from raksa_cli.exit_codes import DEGRADED
     from raksa_mcp.server import resolve_workspace, serve_stdio
 
     try:
@@ -494,6 +544,9 @@ def ledger_verify(
     the newest runs leaves a valid chain. This shows accidental or partial
     changes, not a determined owner.
     """
+    from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
+    from raksa_core.ledger import LedgerError, verify_ledger
+
     target = path if path is not None else get_settings().ledger_path
     try:
         report = verify_ledger(target)
