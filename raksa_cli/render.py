@@ -59,7 +59,7 @@ def render_check(
             for item in notable:
                 sections.append(f"  {item.name}: {item.status}")
 
-    return "\n".join(sections)
+    return plain("\n".join(sections))
 
 
 def render_check_json(

@@ -125,7 +125,7 @@ def check(
     import asyncio
 
     from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
-    from raksa_cli.render import render_check, render_check_json
+    from raksa_cli.render import plain, render_check, render_check_json
     from raksa_core.deps.manifest import ManifestError
     from raksa_core.loader import LoaderError, load_target
     from raksa_core.logging import get_logger
@@ -137,7 +137,7 @@ def check(
         try:
             bundle = load_target(path)
         except (LoaderError, OSError, ValueError) as error:
-            typer.echo(f"raksa check: {error}", err=True)
+            typer.echo(f"raksa check: {plain(str(error))}", err=True)
             raise typer.Exit(DEGRADED) from None
         logger = get_logger("core.recon")
         logger.addHandler(trace)
@@ -150,11 +150,11 @@ def check(
     try:
         dependencies = asyncio.run(_check_dependencies(manifest))
     except (ManifestError, OSError, ValueError) as error:
-        typer.echo(f"raksa check: dependency check failed: {error}", err=True)
+        typer.echo(f"raksa check: dependency check failed: {plain(str(error))}", err=True)
         raise typer.Exit(DEGRADED) from None
 
     if trace.unchecked:
-        typer.echo(f"raksa check: not checked: {', '.join(trace.unchecked)}", err=True)
+        typer.echo(f"raksa check: not checked: {plain(', '.join(trace.unchecked))}", err=True)
     typer.echo(
         render_check_json(scan, dependencies, unchecked=trace.unchecked)
         if json_output
@@ -229,7 +229,7 @@ def gate(
     if apply:
         problem = _worktree_problem(root)
         if problem:
-            typer.echo(f"raksa gate: --apply refused: {problem}", err=True)
+            typer.echo(f"raksa gate: --apply refused: {plain(problem)}", err=True)
             raise typer.Exit(DEGRADED)
     try:
         request = _prepare(path, git_diff=git_diff, base=base)
@@ -442,6 +442,7 @@ def _finish_unrun(message: str, fail_open: bool) -> NoReturn:
 
 
 def _write_report(path: Path, scan: ScanResponse, redactor: Redactor) -> bool:
+    from raksa_cli.render import plain
     from raksa_core.report import render_json, render_markdown
 
     text = (
@@ -452,9 +453,10 @@ def _write_report(path: Path, scan: ScanResponse, redactor: Redactor) -> bool:
     try:
         path.write_text(text, encoding="utf-8")
     except OSError as error:
-        typer.echo(f"raksa gate: cannot write the report: {error.strerror or error}", err=True)
+        problem = plain(str(error.strerror or error))
+        typer.echo(f"raksa gate: cannot write the report: {problem}", err=True)
         return False
-    typer.echo(f"raksa gate: report written to {path}", err=True)
+    typer.echo(f"raksa gate: report written to {plain(str(path))}", err=True)
     return True
 
 
@@ -496,14 +498,14 @@ def _apply(scan: ScanResponse, root: Path) -> None:
         return
     problem = _worktree_problem(root)
     if problem:
-        typer.echo(f"raksa gate: --apply refused: {problem}", err=True)
+        typer.echo(f"raksa gate: --apply refused: {plain(problem)}", err=True)
         return
     patch = scan.unified_diff if scan.unified_diff.endswith("\n") else scan.unified_diff + "\n"
     try:
         check = _git(root, "apply", "--check", "-", stdin=patch)
         done = _git(root, "apply", "-", stdin=patch) if check.returncode == 0 else check
     except OSError as error:
-        typer.echo(f"raksa gate: --apply failed: {error}", err=True)
+        typer.echo(f"raksa gate: --apply failed: {plain(str(error))}", err=True)
         return
     if done.returncode != 0:
         typer.echo(f"raksa gate: --apply failed: {plain(done.stderr.strip())}", err=True)
@@ -522,12 +524,13 @@ def mcp(
 ) -> None:
     """Start the MCP server over stdio."""
     from raksa_cli.exit_codes import DEGRADED
+    from raksa_cli.render import plain
     from raksa_mcp.server import resolve_workspace, serve_stdio
 
     try:
         root = resolve_workspace(workspace)
     except ValueError as error:
-        typer.echo(f"raksa mcp: {error}", err=True)
+        typer.echo(f"raksa mcp: {plain(str(error))}", err=True)
         raise typer.Exit(DEGRADED) from None
     if not serve_stdio(root):
         typer.echo("raksa mcp stopped before any check ran: nothing was checked.", err=True)
@@ -550,20 +553,23 @@ def ledger_verify(
     changes, not a determined owner.
     """
     from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
+    from raksa_cli.render import plain
     from raksa_core.ledger import LedgerError, verify_ledger
 
     target = path if path is not None else get_settings().ledger_path
     try:
         report = verify_ledger(target)
     except LedgerError as error:
-        typer.echo(f"raksa ledger verify: {error}: nothing was checked.", err=True)
+        typer.echo(f"raksa ledger verify: {plain(str(error))}: nothing was checked.", err=True)
         raise typer.Exit(DEGRADED) from None
     if report.intact:
         typer.echo(f"ledger intact: {report.checked} runs verified")
         raise typer.Exit(PASS)
     typer.echo(
-        f"ledger broken at entry {report.broken_seq} (scan_id {report.broken_scan_id}): "
-        f"{report.reason}; {report.checked} earlier runs verified",
+        plain(
+            f"ledger broken at entry {report.broken_seq} (scan_id {report.broken_scan_id}): "
+            f"{report.reason}; {report.checked} earlier runs verified"
+        ),
         err=True,
     )
     raise typer.Exit(BLOCK)
