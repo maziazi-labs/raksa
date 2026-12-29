@@ -10,6 +10,7 @@ pipeline against Docker.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Sequence
@@ -210,6 +211,19 @@ class FakeLLM:
         return LLMCompletion(
             output=output, model="fake-model", latency_ms=5, input_tokens=10, output_tokens=20
         )
+
+
+class SlowAttackLLM(FakeLLM):
+    """The fake model whose attack call takes twenty seconds on the fake clock."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        super().__init__()
+        self._clock = clock
+
+    async def complete(self, *, system: str, user: str, response_model: Any) -> Any:
+        if response_model is AttackPlan:
+            self._clock.now += 20.0
+        return await super().complete(system=system, user=user, response_model=response_model)
 
 
 def _card() -> ImpactCard:
@@ -506,9 +520,68 @@ async def test_a_scan_that_runs_out_of_time_is_degraded() -> None:
 
     run = await gate(runner=runner, clock=clock, events=events)
 
-    assert run.response.verdict == "ERROR_DEGRADED"
-    assert run.response.degraded_reason == "SCAN_TIMEOUT"
+    response = run.response
+    assert response.verdict == "ERROR_DEGRADED"
+    assert response.degraded_reason == "SCAN_TIMEOUT"
+    assert response.review_reason is not None
+    assert "attack" in response.review_reason
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.status == "FAILED"
+    assert "attack" in (attack.detail or "")
     assert events[-2:] == ["close:sandbox1", "ledger"]
+
+
+class ExpiredTimeout:
+    """An `asyncio.timeout` that expires as soon as the stage yields."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> bool:
+        raise TimeoutError
+
+
+async def test_a_stage_that_runs_out_of_its_share_names_the_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_timeout = asyncio.timeout
+    calls = 0
+
+    def timeout(seconds: float) -> Any:
+        nonlocal calls
+        calls += 1
+        return ExpiredTimeout() if calls == 2 else real_timeout(seconds)
+
+    monkeypatch.setattr(orchestrator.asyncio, "timeout", timeout)
+
+    run = await gate(patch=False)
+    response = run.response
+
+    assert response.verdict == "ERROR_DEGRADED"
+    assert response.degraded_reason == "SCAN_TIMEOUT"
+    assert response.review_reason is not None
+    assert "attack" in response.review_reason
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.status == "FAILED"
+    assert "attack" in (attack.detail or "")
+
+
+async def test_an_attack_call_of_twenty_seconds_finishes_after_a_boot() -> None:
+    clock = FakeClock()
+    events: list[str] = []
+    runner = FakeRunner(
+        (VULNERABLE, FIXED),
+        events,
+        on_start=lambda: setattr(clock, "now", clock.now + 2.5),
+    )
+
+    run = await gate(clock=clock, runner=runner, llm=SlowAttackLLM(clock), events=events)
+
+    response = run.response
+    assert response.verdict == "PATCHED_VERIFIED", response.review_reason
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.status == "COMPLETED"
+    assert attack.latency_ms == 22500, "2.5 s boot + the 20 s attack call"
 
 
 async def test_a_scan_that_uses_every_llm_call_keeps_the_confirmed_finding() -> None:

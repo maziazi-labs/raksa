@@ -37,12 +37,18 @@ from raksa_core.settings import Settings
 #: The shares add up to one, so the whole scan is accounted for: nothing runs
 #: on time that no stage owns. The remediation and the verification stages run
 #: once per patch attempt, so their shares are the pool of the patch phase.
+#:
+#: The attack share comes from the measured call latency: the live run of #78
+#: cut 28 of 70 attack calls at 14.0 s (2.5 s boot + 0.20 * 57.5 s) and measured
+#: a 25.4 s p95 end-to-end. 0.40 leaves 23.0 s after that boot for one model
+#: call and its probes, including a 20 s call. Recon measured 7 ms and the
+#: ledger is a local write, so both give up part of their share to attack.
 STAGE_SHARES: Final[Mapping[StageName, float]] = {
-    "recon": 0.15,
-    "attack": 0.20,
-    "remediation": 0.30,
+    "recon": 0.05,
+    "attack": 0.40,
+    "remediation": 0.25,
     "verification": 0.25,
-    "ledger": 0.10,
+    "ledger": 0.05,
 }
 
 #: The share of the patch phase that the remediation and the verification
@@ -79,7 +85,15 @@ class ScanBudgetError(RuntimeError):
 
 
 class ScanTimeoutError(ScanBudgetError):
-    """The scan ran out of time."""
+    """The scan ran out of time.
+
+    `stage` names the stage that ran out of its share, when a stage timeout
+    ended the scan. It is None when the deadline of the whole scan was hit.
+    """
+
+    def __init__(self, message: str, *, stage: StageName | None = None) -> None:
+        super().__init__(message)
+        self.stage = stage
 
 
 class LLMCallLimitError(ScanBudgetError):

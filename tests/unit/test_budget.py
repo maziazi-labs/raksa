@@ -160,6 +160,20 @@ def test_a_stage_has_its_own_deadline() -> None:
     )
 
 
+def test_the_attack_stage_finishes_a_twenty_second_call_after_a_boot() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    clock.advance(2.5)  # the sandbox boot
+    deadline = budget.stage_deadline("attack")
+    assert budget.stage_allotment("attack") >= 20.0
+
+    clock.advance(20.0)  # one model call
+
+    assert clock.now <= deadline, "the attack stage deadline covers the call"
+    assert budget.remaining_seconds > 0, "the later stages still have time"
+
+
 def test_no_stage_is_given_more_time_than_the_scan_has_left() -> None:
     clock = FakeClock()
     budget = _budget(clock)
@@ -232,11 +246,12 @@ def test_a_patch_attempt_never_eats_the_time_the_ledger_needs() -> None:
     budget = _budget(clock)
 
     budget.record_patch_attempt()
+    window = budget.attempt_window_seconds
     # The time that is left still covers the window of one attempt, but not
     # the window plus the share the ledger keeps for itself.
-    clock.advance(TIMEOUT - 18)
+    clock.advance(TIMEOUT - window - 0.5)
 
-    assert budget.remaining_seconds >= budget.attempt_window_seconds
+    assert budget.remaining_seconds >= window
     assert not budget.can_start_patch_attempt()
     assert budget.stage_allotment("ledger") > 0
 
