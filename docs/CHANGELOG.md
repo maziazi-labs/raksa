@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.8.0](https://github.com/maziazi-labs/raksa/compare/v0.7.1...v0.8.0) (2026-12-29)
+
+
+### Features
+
+* **agents:** plan a second attack round from the observed responses ([#230](https://github.com/maziazi-labs/raksa/issues/230)) ([62e3a09](https://github.com/maziazi-labs/raksa/commit/62e3a09b23de71a72e569c9b477a6e1bef60faca))
+* **oracles:** reject patches that filter on the value shape ([#215](https://github.com/maziazi-labs/raksa/issues/215)) ([398f786](https://github.com/maziazi-labs/raksa/commit/398f786f1dbb80b5e1936d1688d9156c36fa30dd))
+* **web:** make a scan understandable to a first-time visitor ([#216](https://github.com/maziazi-labs/raksa/issues/216)) ([1d2714e](https://github.com/maziazi-labs/raksa/commit/1d2714ea7f821ee4ba56b9951209ed01120a3554))
+
+
+### Bug Fixes
+
+* **agents:** tell the patch agent to reject bad input with a 4xx ([#212](https://github.com/maziazi-labs/raksa/issues/212)) ([5f5eee9](https://github.com/maziazi-labs/raksa/commit/5f5eee9813bacdd06ce8feef99ef5c36ba08dab9))
+* **api:** meter rejected scan payloads ([#227](https://github.com/maziazi-labs/raksa/issues/227)) ([b250373](https://github.com/maziazi-labs/raksa/commit/b250373ad765186f873683e7bd402146e1b7f9a4))
+* **api:** restrict trusted proxy CIDRs for rate limiting ([#226](https://github.com/maziazi-labs/raksa/issues/226)) ([552ad14](https://github.com/maziazi-labs/raksa/commit/552ad145c283104a1be0f86cb3e35ca07b090cc0))
+* **api:** unwrap ipv4-mapped ipv6 before rate-limit bucketing ([#231](https://github.com/maziazi-labs/raksa/issues/231)) ([e549af9](https://github.com/maziazi-labs/raksa/commit/e549af9d1f440a67a4b36644999e25735c8c7450))
+* **cli:** sanitize terminal escapes in check output ([#228](https://github.com/maziazi-labs/raksa/issues/228)) ([f5fc749](https://github.com/maziazi-labs/raksa/commit/f5fc7491640dddbb337b8bbec9bca7e0d1ec6db1))
+* **core:** enable logging redaction in production entrypoints ([#224](https://github.com/maziazi-labs/raksa/issues/224)) ([42c8a98](https://github.com/maziazi-labs/raksa/commit/42c8a982feb771428ab9bc92106e16e0bcd69118))
+* **core:** give the attack stage enough time for a model call ([#214](https://github.com/maziazi-labs/raksa/issues/214)) ([c4607fb](https://github.com/maziazi-labs/raksa/commit/c4607fb81bb2376ab935a44c4b85d3dbb65fd8ff))
+* **deps:** read resolved manifest path after containment check ([#220](https://github.com/maziazi-labs/raksa/issues/220)) ([d9b665f](https://github.com/maziazi-labs/raksa/commit/d9b665f8c1cd92511d3f93103c9c56ef8879d46d))
+* **sandbox:** harden the docker daemon-sees probe run ([#222](https://github.com/maziazi-labs/raksa/issues/222)) ([d5d7581](https://github.com/maziazi-labs/raksa/commit/d5d75816d5d453b2219176a185d6a1de8c67ba22))
+* **sandbox:** redact boot logs before truncating ([#225](https://github.com/maziazi-labs/raksa/issues/225)) ([e38f911](https://github.com/maziazi-labs/raksa/commit/e38f9113d60db1352772b45835077208e0a82bb6))
+* **sandbox:** remove target write access to the Daytona home dir ([#217](https://github.com/maziazi-labs/raksa/issues/217)) ([b27a37b](https://github.com/maziazi-labs/raksa/commit/b27a37b32407a6db4509a02dd42528b80c2a7eb8))
+* **web:** show added lines apart from removed lines in the diff ([#213](https://github.com/maziazi-labs/raksa/issues/213)) ([5bd9ec1](https://github.com/maziazi-labs/raksa/commit/5bd9ec17a74e41de72bfb1227985451233384054))
+
+
+### Performance Improvements
+
+* **cli:** import recon modules lazily in raksa check ([#223](https://github.com/maziazi-labs/raksa/issues/223)) ([cd6dd2c](https://github.com/maziazi-labs/raksa/commit/cd6dd2cc16796df0c48b80ec30ed6ddff3c014ef))
+
+
+### Documentation
+
+* **public:** add the architecture page ([#229](https://github.com/maziazi-labs/raksa/issues/229)) ([29d18ca](https://github.com/maziazi-labs/raksa/commit/29d18ca456797a14664516f6a24da46c2187051e))
+
 ## [0.7.1](https://github.com/maziazi-labs/raksa/compare/v0.7.0...v0.7.1) (2026-12-26)
 
 
