@@ -27,6 +27,33 @@ def test_dashboard_is_served_without_hiding_the_api(tmp_path: Path) -> None:
     assert client.get("/api/v1/health").status_code == 200
 
 
+def test_app_serves_the_fixture_picker(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path / "missing"))
+
+    response = client.get("/api/v1/fixtures")
+
+    assert response.status_code == 200
+    assert "idor-invoice" in [item["id"] for item in response.json()]
+
+
+class _RunningScans:
+    running = True
+
+    async def get(self, _scan_id: str) -> None:
+        return None
+
+
+def test_app_serves_the_report_export_route(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "missing")
+    app.state.scans = _RunningScans()
+    client = TestClient(app)
+
+    response = client.get(f"/api/v1/scans/{'a' * 43}/export?format=md")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "unknown scan"
+
+
 def test_empty_web_dist_does_not_serve_the_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
