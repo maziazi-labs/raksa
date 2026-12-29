@@ -193,6 +193,24 @@ test("renders a side-by-side diff and marks a NEEDS_HUMAN_REVIEW diff as not ver
   expect(screen.getByText(/not verified/i)).toBeTruthy();
 });
 
+test("marks a removed cell rose and an added cell emerald, keeping the signs", () => {
+  const { container } = render(<VerdictPanel scan={makeScan("PATCHED_VERIFIED")} />);
+  const cells = Array.from(container.querySelectorAll("td"));
+  const removed = cells.find((cell) =>
+    cell.textContent?.includes("return db.query(Invoice).get(id)"),
+  );
+  const added = cells.find((cell) =>
+    cell.textContent?.includes("filter_by(owner=current_user)"),
+  );
+  expect(removed?.textContent?.startsWith("- ")).toBe(true);
+  expect(added?.textContent?.startsWith("+ ")).toBe(true);
+  expect(removed?.className).toContain("bg-rose-50");
+  expect(removed?.className).toContain("dark:bg-rose-950/50");
+  expect(added?.className).toContain("bg-emerald-50");
+  expect(added?.className).toContain("dark:bg-emerald-950/50");
+  expect(removed?.className).not.toBe(added?.className);
+});
+
 test("offers copy and export links", async () => {
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
