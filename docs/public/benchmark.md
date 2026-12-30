@@ -422,3 +422,124 @@ proposed, and reusing sandbox 1 would weaken verification. Shortening prompts is
 outside the write scope of this issue. Run the same live commands with the same
 model and fixtures after any future pipeline change to refresh the live
 before/after columns.
+
+# External target: vibe-playground
+
+Evidence from one real application that Raksa was not written for. The target
+is [`amin-ale/vibe-playground`](https://github.com/amin-ale/vibe-playground),
+pinned at commit `23b0b03f0cd393e01d1f07147ff5db9b4cf23604` and licensed MIT
+(Copyright (c) 2026 Amin Ale). It is a FastAPI + SQLite notes app with 12
+deliberately planted vulnerabilities, documented by its own
+`docs/find-the-12-holes.md`. No code from the target was copied into this
+repository; credit for the application and its vulnerability notes belongs to
+its author.
+
+The target was never executed on the host. `raksa check --fast` only reads the
+source, and `raksa gate` runs the target only inside the Docker sandbox
+(`raksa-sandbox:local`). The checkout stayed outside the repository and was
+addressed by path:
+
+```bash
+git clone https://github.com/amin-ale/vibe-playground
+git -C vibe-playground checkout 23b0b03f0cd393e01d1f07147ff5db9b4cf23604
+uv run --no-sync raksa check --fast vibe-playground
+RAKSA_SANDBOX_PREFERENCE=docker uv run --no-sync raksa gate vibe-playground
+```
+
+`raksa gate` was configured with `gemini-2.5-flash` on the Google
+OpenAI-compatible endpoint. No model call was made, because the sandbox failed
+to boot before the attack stage asked for a plan. Raksa itself was not changed
+for this target.
+
+## Five runs of each command, and all five verdicts
+
+| Run | `raksa check --fast` | Exit | `raksa gate` | Reason | Exit |
+| ---: | --- | ---: | --- | --- | ---: |
+| 1 | `BLOCK` | 1 | `ERROR_DEGRADED` | `SANDBOX_BOOT_ERROR` | 2 |
+| 2 | `BLOCK` | 1 | `ERROR_DEGRADED` | `SANDBOX_BOOT_ERROR` | 2 |
+| 3 | `BLOCK` | 1 | `ERROR_DEGRADED` | `SANDBOX_BOOT_ERROR` | 2 |
+| 4 | `BLOCK` | 1 | `ERROR_DEGRADED` | `SANDBOX_BOOT_ERROR` | 2 |
+| 5 | `BLOCK` | 1 | `ERROR_DEGRADED` | `SANDBOX_BOOT_ERROR` | 2 |
+
+All five `raksa check --fast` runs produced byte-identical output. All five
+`raksa gate` runs printed `Review: the target did not start` and
+`Execution mode: DEGRADED_STATIC_ONLY`.
+
+## What `raksa check --fast` found
+
+- **4 possible issues (sinks):** IDOR at `app/main.py:119` (`get_note`), SQL
+  injection at `app/main.py:130` (`search_notes`), SQL injection at
+  `app/main.py:145` (`update_me`), and path traversal at `app/main.py:170`
+  (`get_file`).
+- **37 Bandit findings**, including `B324` for the MD5 session token at
+  `app/main.py:42` and `B608` at `app/main.py:129`; most of the rest are
+  `B101`/`B105` in the target's tests.
+- **Dependencies:** all five declared packages (`fastapi`, `httpx`, `pydantic`,
+  `pytest`, `uvicorn`) were verified on PyPI.
+- **Missing sandbox dependency:** the JSON scan reports
+  `missing_deps: ["pytest"]`, because the target's tests import it. The plain
+  text report does not list missing dependencies; the target application
+  itself does not import `pytest`.
+
+## What `raksa gate` found, missed and degraded
+
+Every run ended `ERROR_DEGRADED` with reason `SANDBOX_BOOT_ERROR` and review
+`the target did not start`, exit code `2`. Recon still completed and reported
+11 routes and 4 sinks. The run listed three **unresolved sinks, not tested**:
+IDOR at `app/main.py:119` and SQL injection at `app/main.py:130` and
+`app/main.py:145`. It did not end as `UNSEEDABLE_DYNAMIC_CHECK`: path traversal
+at `app/main.py:170` counts as seedable through the file canary, so the scan
+proceeded to start the sandbox, where it failed.
+
+The gate report did not include the cause of the boot failure. Starting the
+same bundle directly with `DockerRunner` showed it:
+
+```
+SandboxBootError: [Errno 30] Read-only file system: '/app/app/server_secret.txt'
+```
+
+The target's `lifespan` writes `app/server_secret.txt` (and, when missing,
+`app/playground.db`) inside its own source directory at start-up. The Docker
+sandbox mounts the bundle at `/app` read-only, so the write fails before the
+health route answers. No request was sent, no exploit was attempted, no patch
+was proposed or verified, and no model tokens were spent.
+
+## The 12 planted vulnerabilities: all not tested
+
+The target's `docs/find-the-12-holes.md` names 12 planted vulnerabilities. No
+dynamic check ran in any of the five gate runs: every one is **not tested**.
+The static column records what `raksa check --fast` reported for that line.
+
+| # | Planted vulnerability | Static check | Dynamic test |
+| ---: | --- | --- | --- |
+| 1 | BOLA/IDOR: read another user's note by ID (`GET /api/notes/{note_id}`) | IDOR sink at `app/main.py:119` | not tested (unresolved sink; sandbox did not boot) |
+| 2 | Mass assignment: self-promote to admin (`PUT /api/users/me`) | not checked as mass assignment; line 145 is reported as a SQL sink | not tested (not tested by any Raksa check) |
+| 3 | Secret shipped to the client (`app/static/app.js`) | not checked; the JavaScript file was logged as a Python syntax error | not tested (not tested by any Raksa check) |
+| 4 | No rate limit on authentication (`POST /api/login`) | not checked | not tested (not tested by any Raksa check) |
+| 5 | SQL injection via string-formatted query (`GET /api/search`) | SQL injection sink at `app/main.py:130` | not tested (unresolved sink; sandbox did not boot) |
+| 6 | Open redirect (`GET /api/redirect`) | not checked | not tested (not tested by any Raksa check) |
+| 7 | Weak predictable session token (MD5) | Bandit `B324` at `app/main.py:42` | not tested (not tested by any Raksa check) |
+| 8 | Debug endpoint enabled (`GET /api/debug`) | not checked | not tested (not tested by any Raksa check) |
+| 9 | Permissive CORS with credentials | not checked | not tested (not tested by any Raksa check) |
+| 10 | Unvalidated webhook mutates account state (`POST /api/webhooks/payment`) | not checked | not tested (not tested by any Raksa check) |
+| 11 | Path traversal in file serving (`GET /api/files`) | path traversal sink at `app/main.py:170` | not tested (seedable, but the attack stage never ran) |
+| 12 | Missing authorization on admin route (`GET /api/admin/users`) | not checked | not tested (not tested by any Raksa check) |
+
+The fourth static sink, SQL injection at `app/main.py:145`, sits in the
+mass-assignment route; the static scan treats the dynamically assembled
+`UPDATE` as a SQL sink, while the planted mass-assignment flaw itself is not
+checked.
+
+## Surprises filed as issues
+
+- [#238](https://github.com/maziazi-labs/raksa/issues/238): `raksa check` and
+  `raksa gate` parsed non-Python files with `ast.parse` and logged 8 syntax
+  error warnings for `LICENSE`, `README.md`, static assets, the Markdown docs,
+  `pyproject.toml` and `uv.lock` on every run.
+- [#239](https://github.com/maziazi-labs/raksa/issues/239): the gate replaced
+  the runner's `SandboxBootError` message with `the target did not start`, so
+  the actual read-only filesystem error never reached the report.
+- [#240](https://github.com/maziazi-labs/raksa/issues/240): a target that
+  writes a file into its own source directory at start-up cannot boot under
+  the read-only `/app` mount; the boot failure is recorded here as degraded,
+  not as a pass.
