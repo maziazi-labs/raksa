@@ -1,11 +1,13 @@
 """Tests for the fixture format and its loader."""
 
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
+from raksa_core import fixtures as fixtures_module
 from raksa_core.fixtures import (
     FIXTURE_FILENAME,
     FixtureError,
@@ -229,3 +231,37 @@ def test_a_validation_error_never_quotes_the_token(tmp_path: Path) -> None:
 def test_fixture_spec_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError, match="extra"):
         FixtureSpec.model_validate({**_fixture_yaml(), "trusted": True})
+
+
+# --- where the default fixtures directory lives -------------------------------
+
+
+def test_default_fixtures_dir_falls_back_to_the_sibling_of_the_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Docker image installs the wheel non-editable, so the package sits in
+    # site-packages and the fixtures are copied next to the virtualenv.
+    root = tmp_path / "app"
+    package = root / ".venv" / "lib" / "python3.12" / "site-packages" / "raksa_core"
+    package.mkdir(parents=True)
+    module = package / "fixtures.py"
+    module.write_text("", encoding="utf-8")
+    (root / "fixtures").mkdir()
+    monkeypatch.setattr(fixtures_module, "__file__", str(module))
+    monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
+
+    assert fixtures_module._default_fixtures_dir() == root / "fixtures"
+
+
+def test_default_fixtures_dir_prefers_the_checkout_next_to_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "raksa_core"
+    package.mkdir()
+    module = package / "fixtures.py"
+    module.write_text("", encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    monkeypatch.setattr(fixtures_module, "__file__", str(module))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "elsewhere" / ".venv"))
+
+    assert fixtures_module._default_fixtures_dir() == tmp_path / "fixtures"
