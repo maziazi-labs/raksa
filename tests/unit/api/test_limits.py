@@ -18,6 +18,7 @@ from api.limits import (
     REPLAY_NOTE,
     SECURITY_HEADERS,
     LimitsConfig,
+    without_docker_runner,
 )
 from api.main import create_app
 from api.scans import ScanEngine
@@ -442,3 +443,20 @@ def test_the_public_demo_never_hands_a_docker_runner_to_a_scan(gate: FakeGate) -
     assert response.status_code == 202
     assert gate.calls
     assert gate.calls[0]["runners"] == ()
+
+
+def test_without_docker_runner_preserves_the_ephemeral_ledger_dir(tmp_path: Path) -> None:
+    keep = object()
+    engine = ScanEngine(
+        None,  # type: ignore[arg-type]  # no scan runs here
+        (keep, DockerRunner()),  # type: ignore[arg-type]
+        FakeLedger(),
+        ephemeral_ledger_dir=tmp_path,
+    )
+
+    stripped = without_docker_runner(engine)
+
+    assert stripped.runners == (keep,)
+    assert stripped.ephemeral_ledger_dir == tmp_path
+    assert stripped.llm is engine.llm
+    assert stripped.ledger is engine.ledger
