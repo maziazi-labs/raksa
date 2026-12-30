@@ -296,16 +296,19 @@ that maps an exception to its reason is `EXCEPTION_REASONS` in
 | --- | --- | --- |
 | `UNSEEDABLE_DYNAMIC_CHECK` | `plan_seeding()` in `raksa_core/seeding.py`, via `DegradedError` in `raksa_core/orchestrator.py` | No flagged class has a usable secret, or the target hard-depends on a service outside the sandbox |
 | `SANDBOX_UNAVAILABLE` | `SandboxUnavailableError` (`raksa_core/sandbox/base.py`), `UnsuitableHostError` (`raksa_core/sandbox/_raksa_launch.py`), `DaytonaCallError` (`raksa_core/sandbox/daytona_factory.py`), `SnapshotBuildError` (`raksa_core/sandbox/daytona_template.py`) | No runner can start a sandbox on this machine, or none is left for the patched target |
-| `SANDBOX_BOOT_ERROR` | `SandboxBootError` (`raksa_core/sandbox/base.py`), `BootError` (`raksa_core/sandbox/_raksa_boot.py`), `LaunchError` (`raksa_core/sandbox/_raksa_launch.py`) | The sandbox started, but the target did not answer the health route |
+| `SANDBOX_BOOT_ERROR` | `SandboxBootError` (`raksa_core/sandbox/base.py`), `BootError` (`raksa_core/sandbox/_raksa_boot.py`), `LaunchError` (`raksa_core/sandbox/_raksa_launch.py`) | The sandbox started, but the boot script raised or the target did not answer the health route in time; the report carries the runner's redacted boot failure message (first line, cut to 200 characters), or `the target did not start` when the runner has no message |
 | `LLM_PROVIDER_ERROR` | `LLMProviderError` in `raksa_core/llm_client.py` and `raksa_core/budget.py` | Every configured model failed, or no model is configured |
 | `SCAN_TIMEOUT` | `ScanTimeoutError`, `LLMCallLimitError`, `ScanBudgetError` (`raksa_core/budget.py`), `TimeoutError` | The scan used its time, its model calls or its patch attempts |
 | `UNSUPPORTED_DEPENDENCIES` | No code path raises it today | The value and its fixed sentence exist in `raksa_core/errors.py` and `raksa_core/report.py`; a target that needs a package the image lacks ends as `SANDBOX_BOOT_ERROR` |
 
-Every reason has one fixed sentence, `REVIEW_REASONS` in `raksa_core/errors.py`,
-so a degraded report carries no provider text and no target detail. An exception
-outside the table is unknown: the scan ends as status `FAILED` with a logged
-error id and no verdict. A failure after a confirmed exploit keeps the finding
-and ends as `NEEDS_HUMAN_REVIEW`.
+Every other reason has one fixed sentence, `REVIEW_REASONS` in
+`raksa_core/errors.py`, so a degraded report for those reasons carries no
+provider text and no target detail. `SANDBOX_BOOT_ERROR` instead carries the
+runner's redacted boot failure message in `review_reason` (see
+`_start_sandbox()` in `raksa_core/orchestrator.py`), with `the target did not
+start` only as a fallback. An exception outside the table is unknown: the scan
+ends as status `FAILED` with a logged error id and no verdict. A failure after a
+confirmed exploit keeps the finding and ends as `NEEDS_HUMAN_REVIEW`.
 
 ## What Raksa cannot test today
 
