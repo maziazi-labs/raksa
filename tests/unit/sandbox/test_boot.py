@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -454,6 +455,32 @@ SQLITE_SEED = boot.SqliteSeed(
     row=(("tenant_id", "tenant-b"),),
 )
 SQLITE_CANARY = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_a_read_only_target_runs_from_a_writable_copy(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "app.py").write_text("app = 1\n", encoding="utf-8")
+    os.chmod(target / "app.py", 0o444)
+    os.chmod(target, 0o555)  # noqa: S103
+    try:
+        copied = boot.writable_root(target)
+    finally:
+        os.chmod(target, 0o755)  # noqa: S103
+    try:
+        assert copied != target
+        assert (copied / "app.py").read_text(encoding="utf-8") == "app = 1\n"
+        assert (copied / "app.py").stat().st_mode & 0o222 == 0
+        assert os.access(copied, os.W_OK)
+        (copied / "server_secret.txt").write_text("secret", encoding="utf-8")
+        assert not (target / "server_secret.txt").exists()
+    finally:
+        shutil.rmtree(copied, ignore_errors=True)
+
+
+def test_a_writable_target_is_used_as_it_is(tmp_path: Path) -> None:
+    assert boot.writable_root(tmp_path) == tmp_path
 
 
 def test_planting_the_sqlite_canary_updates_only_the_named_row(tmp_path: Path) -> None:

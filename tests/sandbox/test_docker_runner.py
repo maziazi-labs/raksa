@@ -84,6 +84,47 @@ def seeded() -> dict[str, str]:
         return {"value": handle.read().strip()}
 """
 
+WRITING_APP = """
+import sqlite3
+from contextlib import asynccontextmanager, closing
+from pathlib import Path
+
+from fastapi import FastAPI
+
+HERE = Path(__file__).resolve().parent
+SECRET = HERE / "server_secret.txt"
+DATABASE = HERE / "playground.db"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    SECRET.write_text("started", encoding="utf-8")
+    with closing(sqlite3.connect(DATABASE)) as connection:
+        connection.execute("CREATE TABLE boot (state TEXT)")
+        connection.execute("INSERT INTO boot VALUES ('ready')")
+        connection.commit()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/written")
+def written() -> dict[str, object]:
+    with closing(sqlite3.connect(DATABASE)) as connection:
+        row = connection.execute("SELECT state FROM boot").fetchone()
+    return {"secret": SECRET.read_text(encoding="utf-8"), "state": row[0]}
+
+
+@app.get("/overwrite")
+def overwrite() -> dict[str, object]:
+    try:
+        (HERE / "app.py").write_text("tampered", encoding="utf-8")
+    except OSError as error:
+        return {"blocked": True, "detail": f"{type(error).__name__}: {error}"}
+    return {"blocked": False, "detail": "wrote app.py"}
+"""
+
 SEED = """
 from pathlib import Path
 
@@ -390,6 +431,25 @@ def test_the_canary_values_never_reach_the_process_list_of_the_host() -> None:
         assert "--env-file" in arguments
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+async def test_a_target_that_writes_into_its_source_directory_boots(
+    runner: DockerRunner,
+) -> None:
+    bundle = _bundle(WRITING_APP)
+    running = await runner.start(bundle, generate_canaries(Redactor()))
+    try:
+        assert await running.health() == 200
+        results = await running.probe([HttpRequestSpec(method="GET", path="/written")])
+        assert results[0].status == 200, results[0].body
+        assert json.loads(results[0].body) == {"secret": "started", "state": "ready"}
+        refused = await running.probe([HttpRequestSpec(method="GET", path="/overwrite")])
+        assert refused[0].status == 200, refused[0].body
+        assert json.loads(refused[0].body)["blocked"] is True
+        assert not (running.workdir.app / "server_secret.txt").exists()
+        assert not (running.workdir.app / "playground.db").exists()
+    finally:
+        await running.close()
 
 
 async def test_the_seed_of_the_target_runs_before_the_first_request(

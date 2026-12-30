@@ -8,6 +8,10 @@ The rules (from the issue):
   target: a catch-all route of the target can shadow the route of the
   harness, and the middleware of the target can refuse every request it sees;
 * every other scope, the ``lifespan`` included, is passed through unchanged;
+* a read-only bundle is copied to a writable directory; the copy's source
+  files are mode 0444 so they cannot be opened for writing in place, while
+  its directories are writable so a target can create files next to them,
+  and the read-only original is never touched;
 * ``seed.py``, when the target has one, runs before the first request;
 * a failure prints one JSON line with the exception type and a short message,
   and the process exits with a non-zero code.
@@ -28,8 +32,10 @@ import json
 import os
 import re
 import runpy
+import shutil
 import sqlite3
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -46,6 +52,12 @@ HEALTH_PATH: Final = "/__raksa_health"
 
 SEED_FILENAME: Final = "seed.py"
 """The seed of the target, when it has one."""
+
+APP_ROOT: Final = Path("/app")
+"""Where a sandbox mounts the bundle. The working directory is ``/tmp``."""
+
+WORK_ROOT_PREFIX: Final = "raksa-app-"
+"""The prefix of the writable copy of a read-only bundle."""
 
 SQLITE_SEED_FILENAME: Final = ".raksa_sqlite.json"
 """The validated sqlite seed next to the entry file, written by the loader."""
@@ -464,6 +476,58 @@ def is_main_test(test: ast.expr) -> bool:
     )
 
 
+def source_root(entry: str, cwd: Path | None = None) -> Path:
+    """The directory that holds the entry of the target.
+
+    A sandbox mounts the bundle at ``/app`` and starts the boot script in
+    ``/tmp``, so the source is not always in the current directory.
+    """
+    current = Path.cwd() if cwd is None else cwd
+    if _holds_entry(current, entry):
+        return current
+    if APP_ROOT.is_dir() and _holds_entry(APP_ROOT, entry):
+        return APP_ROOT
+    return current
+
+
+def _holds_entry(root: Path, entry: str) -> bool:
+    """Whether the entry module is a file below ``root``."""
+    try:
+        name = module_name(entry)
+    except BootError:
+        return False
+    return root.joinpath(*name.split(".")).with_suffix(".py").is_file()
+
+
+def writable_root(root: Path) -> Path:
+    """The directory the target runs from.
+
+    A sandbox mounts the bundle read-only, so a target that creates a file
+    next to its source at start-up (a SQLite database or a secret file) needs
+    a writable copy. The copy's source files are mode 0444, so they cannot be
+    opened for writing in place; its directories are writable, so the target
+    can create files next to them or replace them inside the copy. The
+    read-only original is never touched.
+    """
+    if os.access(root, os.W_OK):
+        return root
+    copy = Path(tempfile.mkdtemp(prefix=WORK_ROOT_PREFIX))
+    try:
+        for source in sorted(root.rglob("*")):
+            target = copy / source.relative_to(root)
+            if source.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                os.chmod(target, 0o755)  # noqa: S103  # nosec B103
+            elif source.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                os.chmod(target, 0o444)
+    except BaseException:
+        shutil.rmtree(copy, ignore_errors=True)
+        raise
+    return copy
+
+
 def boot(entry: str, root: Path) -> BootApp:
     """Import the target and wrap it in the app the harness serves."""
     module = import_entry(entry, root)
@@ -510,7 +574,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "BootError",
                 f"the entry module is missing: pass it as an argument or in {ENTRY_ENV}",
             )
-        app = boot(entry, Path.cwd())
+        root = writable_root(source_root(entry))
+        os.chdir(root)
+        app = boot(entry, root)
         serve(app, _host(), _port())
     except (Exception, SystemExit) as exc:
         failure = failure_of(exc)

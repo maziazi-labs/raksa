@@ -43,7 +43,14 @@ missing one makes the run end as `ERROR_DEGRADED` with `SANDBOX_UNAVAILABLE`
 build it with ...`, which names the `docker build` command above).
 
 The image holds no target code and no canary value. Every sandbox mounts the
-target read-only at `/app` and plants its own random canaries at start.
+target read-only at `/app` and plants its own random canaries at start. At
+boot, the harness copies the bundle to a writable private directory and runs
+the target from that copy. The copy's source files are mode `0444`, so they
+cannot be opened for writing in place, while its directories are writable, so
+the target can create files next to them (or remove and replace them inside
+the copy). A target that creates a SQLite database or a secret file next to
+its source at start-up therefore boots, while the read-only original and the
+host source tree are never written.
 
 ### Configure a model
 
@@ -378,9 +385,13 @@ the health route within the boot timeout (60 seconds).
 
 - `raksa gate` reports the runner's boot failure message, redacted and cut to
   200 characters, and the attack stage's trace detail says the same. For
-  example, a target that writes into the read-only `/app` reports
-  `Review: Read-only file system: '/app/app/server_secret.txt'`. When the
-  runner has no message, both say `the target did not start`.
+  example, a target that writes to the read-only root filesystem reports
+  `Review: Read-only file system: '/etc/app.conf'`. When the runner has no
+  message, both say `the target did not start`. Writes next to the target's
+  own source (a SQLite database or a secret file created at start-up) are not
+  a boot error: the sandbox runs the target from a writable copy whose source
+  files are mode `0444` (not writable in place) and whose directories are
+  writable, so those writes stay inside the copy.
 - Check that the target imports only sandbox packages and boots without
   external services. A required database, cache or identity provider is
   detected before the sandbox starts and ends the run as
