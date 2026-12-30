@@ -1,0 +1,153 @@
+{
+  "engine_requested": "OSS",
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "fixtures/benign-admin-route/app.py",
+      "fixtures/benign-echo/app.py",
+      "fixtures/benign-guarded-download/app.py",
+      "fixtures/benign-parameterized-sql/app.py",
+      "fixtures/benign-subprocess-list/app.py",
+      "fixtures/benign-tenant-check/app.py",
+      "fixtures/cmdi-export/app.py",
+      "fixtures/cmdi-ping/app.py",
+      "fixtures/idor-documents/app.py",
+      "fixtures/idor-invoice/app.py",
+      "fixtures/path-download/app.py",
+      "fixtures/path-preview/app.py",
+      "fixtures/sqli-lookup/app.py",
+      "fixtures/sqli-search/app.py"
+    ]
+  },
+  "profiling_results": [],
+  "results": [
+    {
+      "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+      "end": {
+        "col": 51,
+        "line": 28,
+        "offset": 825
+      },
+      "extra": {
+        "engine_kind": "OSS",
+        "fingerprint": "requires login",
+        "fix": "False",
+        "lines": "requires login",
+        "message": "Found 'subprocess' function 'run' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.",
+        "metadata": {
+          "category": "security",
+          "confidence": "MEDIUM",
+          "cwe": [
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+          ],
+          "cwe2021-top25": true,
+          "cwe2022-top25": true,
+          "impact": "LOW",
+          "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+          "likelihood": "HIGH",
+          "owasp": [
+            "A01:2017 - Injection",
+            "A03:2021 - Injection",
+            "A05:2025 - Injection"
+          ],
+          "references": [
+            "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+            "https://docs.python.org/3/library/subprocess.html"
+          ],
+          "shortlink": "https://sg.run/J92w",
+          "source": "https://semgrep.dev/r/python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+          "source-rule-url": "https://bandit.readthedocs.io/en/latest/plugins/b602_subprocess_popen_with_shell_equals_true.html",
+          "subcategory": [
+            "secure default"
+          ],
+          "technology": [
+            "python"
+          ],
+          "vulnerability_class": [
+            "Command Injection"
+          ]
+        },
+        "severity": "ERROR",
+        "validation_state": "NO_VALIDATOR"
+      },
+      "path": "fixtures/cmdi-ping/app.py",
+      "start": {
+        "col": 47,
+        "line": 28,
+        "offset": 821
+      }
+    }
+  ],
+  "skipped_rules": [],
+  "time": {
+    "fixpoint_timeouts": [],
+    "matching_time": {
+      "per_file_and_rule_time": {
+        "mean": 0.0008935641359399866,
+        "std_dev": 2.063307349205246e-06
+      },
+      "total_time": 0.09650492668151855,
+      "very_slow_rules_on_files": [],
+      "very_slow_stats": {
+        "count_ratio": 0.0,
+        "time_ratio": 0.0
+      }
+    },
+    "max_memory_bytes": 331434752,
+    "parsing_time": {
+      "per_file_time": {
+        "mean": 0.0013813817942584,
+        "std_dev": 1.8567750720288296e-05
+      },
+      "total_time": 0.14918923377990723,
+      "very_slow_files": [],
+      "very_slow_stats": {
+        "count_ratio": 0.0,
+        "time_ratio": 0.0
+      }
+    },
+    "prefiltering": {
+      "file_level_time": 0.0,
+      "project_level_time": 0.0,
+      "rules_matched_ratio": 0.0510879848628193,
+      "rules_selected_ratio": 0.0510879848628193,
+      "rules_with_file_prefilters_ratio": 0.9933774834437086,
+      "rules_with_project_prefilters_ratio": 0.0
+    },
+    "profiling_times": {
+      "config_time": 0.32401371002197266,
+      "core_time": 0.4254641532897949,
+      "ignores_time": 0.00015687942504882812,
+      "total_time": 0.7574708461761475
+    },
+    "rules": [],
+    "rules_parse_time": 0.038305044174194336,
+    "scanning_time": {
+      "per_file_time": {
+        "mean": 0.029200979641505646,
+        "std_dev": 0.00010879637643304062
+      },
+      "total_time": 0.4088137149810791,
+      "very_slow_files": [],
+      "very_slow_stats": {
+        "count_ratio": 0.0,
+        "time_ratio": 0.0
+      }
+    },
+    "tainting_time": {
+      "per_def_and_rule_time": {
+        "mean": 5.6926351394096435e-05,
+        "std_dev": 1.2546859691582289e-08
+      },
+      "total_time": 0.015597820281982422,
+      "very_slow_rules_on_defs": [],
+      "very_slow_stats": {
+        "count_ratio": 0.0,
+        "time_ratio": 0.0
+      }
+    },
+    "targets": [],
+    "total_bytes": 0
+  },
+  "version": "1.190.0"
+}
