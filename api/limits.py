@@ -25,7 +25,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
 from typing import Any, Final, Literal
 
@@ -329,7 +329,7 @@ def without_docker_runner(engine: ScanEngine) -> ScanEngine:
     runners = tuple(runner for runner in engine.runners if not isinstance(runner, DockerRunner))
     if len(runners) == len(engine.runners):
         return engine
-    return ScanEngine(engine.llm, runners, engine.ledger)
+    return replace(engine, runners=runners)
 
 
 def _too_large(limit: int) -> _Rejection:
