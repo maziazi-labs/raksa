@@ -307,19 +307,82 @@ container image to GHCR on every merge to main.
 
 ### Owner actions
 
-The owner enables the Workers Paid plan, creates the Cloudflare API token and
-account ID, sets the repository secrets `CLOUDFLARE_API_TOKEN`,
-`CLOUDFLARE_ACCOUNT_ID`, `DAYTONA_API_KEY` and `RAKSA_LLM_API_KEY`, sets the
-repository variables `DEMO_URL`, `RAKSA_LLM_BASE_URL`, `RAKSA_LLM_MODEL` and
-`RAKSA_FALLBACK_MODEL`, and sets a spending limit at the LLM provider. After
-the first deploy, build the Daytona snapshot for the released version with
+The owner sets the repository variable `DEMO_URL`, configures `DAYTONA_API_KEY`,
+`RAKSA_LLM_API_KEY`, `RAKSA_LLM_BASE_URL`, `RAKSA_LLM_MODEL` and
+`RAKSA_FALLBACK_MODEL` on the host, and sets a spending limit at the LLM
+provider. When deploying through the Cloudflare workflow in
+`.github/workflows/pipeline.yml`, also enable the Workers Paid plan and set
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. After the first deploy,
+build the Daytona snapshot for the released version with
 `uv run --env-file .env python -m raksa_core.sandbox.daytona_template`.
 Daytona runs on free credits only; the global daily budget of
-[#69](https://github.com/maziazi-labs/raksa/issues/69) must merge before the
-URL is shared.
+[#69](https://github.com/maziazi-labs/raksa/issues/69) (`DAILY_SCAN_BUDGET = 100`
+in `api/limits.py`) limits daily spend before the URL is shared.
 
-There is no keep-alive: the container stops after two minutes without a
-request. A cold-start request is reported apart from the latency target.
+### Keep-alive, health monitoring and judging window
+
+Judging is asynchronous from **2027-01-01 to 2027-01-08** (there are no fixed
+judging slots where the owner opens the URL beforehand), so the demo must stay
+reachable for the full eight-day window (192 hours).
+
+The live judging instance runs on Azure Container Apps under Azure for Students
+in `indonesiacentral` (Jakarta, chosen because Google's Gemini API rejects
+requests from `eastasia` / Hong Kong):
+
+- **URL:** `https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io`
+- **Keep-alive:** `raksa-demo-id` runs with `minReplicas: 1` and `maxReplicas: 1`
+  (`0.25 vCPU`, `0.5 GiB` memory, Consumption plan), `RAKSA_TRUSTED_PROXY_CIDRS=192.168.0.0/16,10.0.0.0/8,100.64.0.0/10`,
+  and `RAKSA_LEDGER_PATH=/tmp/raksa/ledger.sqlite3` until [#252](https://github.com/maziazi-labs/raksa/issues/252)
+  ships. Keeping one warm replica avoids cold starts and preserves the
+  in-memory fixture replay cache between idle periods.
+- **Health monitor and alerts:** Azure Application Insights Standard
+  Availability Test `raksa-demo-health-check` (in `raksa-demo-ai`, probe
+  `apac-sg-sin-azr`) requests `GET /api/v1/health` every **5 minutes (300 s)**
+  and checks for HTTP `200` with `"status":"ok"`. Metric alert
+  `raksa-demo-health-down` fires on `availabilityResults/availabilityPercentage < 100`
+  (5-minute window, severity 1) and emails the owner via action group
+  `raksa-demo-alerts`.
+- **End date:** **2027-01-08** (after asynchronous judging closes). On
+  2027-01-09, disable `raksa-demo-health-check` and `raksa-demo-health-down`,
+  and scale `raksa-demo-id` back to `minReplicas: 0`.
+- **CI note:** `.github/workflows/pipeline.yml` still contains the Cloudflare
+  Containers `deploy` job described above; the Azure Container Apps deployment
+  is managed separately until CI is switched.
+
+### Post-deploy warm-up for fixture replays
+
+`ReplayScanService` (`api/limits.py`) keeps the latest completed result of each
+fixture in memory for one API process. After every deploy or container restart,
+a fixture's replay slot is empty until that fixture has run once. Run the demo
+fixtures once after each deploy (for example `idor-invoice` expecting
+`PATCHED_VERIFIED` and `benign-admin-route` expecting
+`PASS_NO_EXPLOIT_CONFIRMED`, then confirm `GET /api/v1/scans/{id}/export?format=md`
+returns HTTP `200`):
+
+```bash
+DEMO_URL="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io"
+for fid in idor-invoice benign-admin-route; do
+  curl -fsS -X POST "$DEMO_URL/api/v1/scans" \
+    -H "Content-Type: application/json" \
+    -d "{\"fixture_id\":\"$fid\"}"
+  echo
+done
+```
+
+### Worst-case cost estimate (100 scans/day for 8 days = 800 scans)
+
+`DAILY_SCAN_BUDGET = 100` in `api/limits.py` caps live scans at 100 per UTC day
+across all visitors (800 live scans across 2027-01-01 to 2027-01-08; further
+fixture requests serve replays with zero LLM or sandbox calls, and further
+custom requests return `429`). Using the measured Daytona numbers in
+[`benchmark.md`](benchmark.md) (commit `00f63aa`, 70 runs with
+`gemini-2.5-flash`):
+
+| Component | Basis (measured or plan) | 8-day worst case (800 scans) | Guardrail / check |
+| --- | --- | --- | --- |
+| LLM (`gemini-2.5-flash`) | Mean `$0.001453/run` (`$0.101727` / 70 Daytona runs; highest single-fixture mean `sqli-lookup`: `$0.002571/run`) | **`$1.16 USD`** mean (`$2.06 USD` upper bound) | Keep a hard provider spending cap (e.g. `$5–$10 USD`) active before judging |
+| Daytona sandboxes | Completed latency p50 `14.459 s`, p95 `25.669 s`; hard timeout `60 s` (`RAKSA_TOTAL_SCAN_TIMEOUT_SECONDS`) | **`~3.2 h`** at p50, **`~5.7 h`** at p95, **`13.3 h`** ceiling | Confirm Daytona free credit balance covers at least 6–14 sandbox-hours before judging |
+| Hosting + monitor (Azure for Students, `indonesiacentral`) | `0.25 vCPU` / `0.5 GiB` `minReplicas: 1` for 10 days (2026-12-30 to 2027-01-08 = 240 h = 864,000 s): `216,000 vCPU-s` & `432,000 GiB-s` vs monthly free grant (`180,000 vCPU-s`, `360,000 GiB-s`); ~2,880 5-min Standard availability checks | **`< $2 USD`** container overage + **`~$1–$2 USD`** availability checks | Well inside `$100` Azure for Students credit; scale back to `minReplicas: 0` and disable monitor after `2027-01-08` |
 
 ## What leaves the machine
 
