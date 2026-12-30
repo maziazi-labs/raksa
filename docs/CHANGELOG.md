@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0](https://github.com/maziazi-labs/raksa/compare/v0.8.0...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* **core:** plant the sqlite canary in a row named by raksa.yaml ([#243](https://github.com/maziazi-labs/raksa/issues/243)) ([28edd00](https://github.com/maziazi-labs/raksa/commit/28edd00195a47ab166866e6130dbc626f48fe37d))
+
+
+### Bug Fixes
+
+* **core:** keep the sandbox boot failure reason in the gate report ([#246](https://github.com/maziazi-labs/raksa/issues/246)) ([acc3677](https://github.com/maziazi-labs/raksa/commit/acc36771ccd55b8de1f4a2709d1cac5bf9f5f461))
+* **recon:** skip non-Python files when extracting routes ([#244](https://github.com/maziazi-labs/raksa/issues/244)) ([532b731](https://github.com/maziazi-labs/raksa/commit/532b73100012bf438bd5fe69d40d0d0a6ab778c0))
+* **sandbox:** run the target from a writable copy of its source ([#250](https://github.com/maziazi-labs/raksa/issues/250)) ([d350e96](https://github.com/maziazi-labs/raksa/commit/d350e96c6335f7bb477745470436c989c0b044ab))
+
+
+### Documentation
+
+* **architecture:** align the degraded reason table with the boot failure detail ([#248](https://github.com/maziazi-labs/raksa/issues/248)) ([5e40e75](https://github.com/maziazi-labs/raksa/commit/5e40e753afea94297f4e95930e5d0ee70cf8bc66))
+* **bench:** note the writable-copy fix in the vibe-playground section ([#251](https://github.com/maziazi-labs/raksa/issues/251)) ([ac6b982](https://github.com/maziazi-labs/raksa/commit/ac6b9820ccae6761f3c64a475a1ce304267788c4))
+
 ## [0.8.0](https://github.com/maziazi-labs/raksa/compare/v0.7.1...v0.8.0) (2026-12-29)
 
 
