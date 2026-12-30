@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import stat
 import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -22,6 +24,7 @@ from api.scans import (
     UnknownFixtureError,
 )
 from raksa_core.fixtures import load_fixture
+from raksa_core.ledger import SqliteLedgerStore
 from raksa_core.llm_client import StructuredLLM
 from raksa_core.sandbox.daytona_factory import ExecResult, SandboxRef, SandboxSpec
 from raksa_core.sandbox.daytona_runner import DaytonaRunner
@@ -115,6 +118,107 @@ async def settle(condition: Callable[[], bool]) -> None:
 
 def request() -> ScanRequest:
     return ScanRequest.model_validate({"bundle": BUNDLE})
+
+
+# --- the ledger location ------------------------------------------------------------
+
+
+def _stored_scan() -> ScanResponse:
+    return ScanResponse(
+        scan_id="ephemeral-scan",
+        status="COMPLETED",
+        verdict="PASS_NO_EXPLOIT_CONFIRMED",
+    )
+
+
+async def test_an_ephemeral_ledger_uses_a_writable_temporary_directory(
+    tmp_path: Path,
+) -> None:
+    read_only = tmp_path / "read-only"
+    read_only.mkdir(mode=0o500)
+    settings = Settings(
+        _env_file=None,
+        ledger_ephemeral=True,
+        ledger_path=read_only / ".raksa" / "ledger.sqlite3",
+        llm_api_key="test-key",
+    )
+    built = scans_module.build_engine(settings)
+    directory = built.ephemeral_ledger_dir
+    scan = _stored_scan()
+    try:
+        assert isinstance(built.ledger, SqliteLedgerStore)
+        assert directory is not None
+        assert directory.is_dir()
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        await built.ledger.append(scan)
+        stored = await built.ledger.get(scan.scan_id)
+        assert stored is not None
+        assert stored.scan_id == scan.scan_id
+        assert stored.run_digest
+        assert not (read_only / ".raksa").exists()
+    finally:
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        read_only.chmod(0o700)
+
+
+async def test_stopping_the_service_removes_the_ephemeral_ledger_directory() -> None:
+    settings = Settings(_env_file=None, ledger_ephemeral=True, llm_api_key="test-key")
+    built = scans_module.build_engine(settings)
+    directory = built.ephemeral_ledger_dir
+    assert directory is not None
+    service = ScanService(settings, built)
+    await service.start()
+    try:
+        assert directory.is_dir()
+    finally:
+        await service.stop()
+    assert not directory.exists()
+
+
+async def test_stopping_survives_a_failed_ephemeral_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(_env_file=None, ledger_ephemeral=True, llm_api_key="test-key")
+    built = scans_module.build_engine(settings)
+    directory = built.ephemeral_ledger_dir
+    assert directory is not None
+    service = ScanService(settings, built)
+    real_rmtree = shutil.rmtree
+    calls: list[Path] = []
+
+    def broken(path: Any, *args: Any, **kwargs: Any) -> None:
+        calls.append(Path(path))
+        raise OSError("the directory is busy")
+
+    monkeypatch.setattr(scans_module.shutil, "rmtree", broken)
+    try:
+        await service.stop()
+    finally:
+        monkeypatch.setattr(scans_module.shutil, "rmtree", real_rmtree)
+        real_rmtree(directory, ignore_errors=True)
+    assert calls == [directory]
+
+
+async def test_a_persistent_ledger_still_uses_the_configured_path(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "ledger.sqlite3"
+    settings = Settings(
+        _env_file=None, ledger_ephemeral=False, ledger_path=path, llm_api_key="test-key"
+    )
+    built = scans_module.build_engine(settings)
+    scan = _stored_scan()
+
+    assert built.ephemeral_ledger_dir is None
+    assert isinstance(built.ledger, SqliteLedgerStore)
+    await built.ledger.append(scan)
+    assert path.exists()
+    assert await built.ledger.get(scan.scan_id) is not None
+
+
+def test_health_reports_an_ephemeral_ledger_when_configured(gate: FakeGate) -> None:
+    settings = Settings(_env_file=None, ledger_ephemeral=True)
+    with TestClient(create_app(settings=settings, engine=engine())) as test_client:
+        assert test_client.get("/api/v1/health").json()["ledger"] == "ephemeral"
 
 
 # --- queueing ---------------------------------------------------------------------
