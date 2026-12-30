@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.1](https://github.com/maziazi-labs/raksa/compare/v0.9.0...v0.9.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **api:** use a writable temporary directory when RAKSA_LEDGER_EPHEMERAL is true ([#253](https://github.com/maziazi-labs/raksa/issues/253)) ([81e69c5](https://github.com/maziazi-labs/raksa/commit/81e69c536774465654dc6e165d9acc49bb550d4e))
+
+
+### Documentation
+
+* turn the readme into the landing page ([#232](https://github.com/maziazi-labs/raksa/issues/232)) ([c638e66](https://github.com/maziazi-labs/raksa/commit/c638e66803ce0e0eeb099b22274fa3211773eb46))
+
 ## [0.9.0](https://github.com/maziazi-labs/raksa/compare/v0.8.0...v0.9.0) (2026-12-30)
 
 
