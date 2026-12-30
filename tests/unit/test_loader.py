@@ -438,3 +438,150 @@ def test_a_null_value_in_raksa_yaml_is_an_error(tmp_path: Path) -> None:
 def test_a_missing_target_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(LoaderError):
         load_target(tmp_path / "nothing.py")
+
+
+SQLITE_SEED_YAML = (
+    "sqlite_seed:\n"
+    "  path: notes.db\n"
+    "  table: notes\n"
+    "  column: body\n"
+    "  row:\n"
+    "    tenant_id: tenant-b\n"
+)
+
+
+def test_raksa_yaml_declares_a_sqlite_seed(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(SQLITE_SEED_YAML, encoding="utf-8")
+
+    config = load_config(tmp_path)
+
+    assert config.sqlite_seed is not None
+    assert config.sqlite_seed.path == "notes.db"
+    assert config.sqlite_seed.table == "notes"
+    assert config.sqlite_seed.column == "body"
+    assert config.sqlite_seed.row == {"tenant_id": "tenant-b"}
+
+
+def test_the_sqlite_seed_travels_next_to_the_entry_file_not_raksa_yaml(tmp_path: Path) -> None:
+    package = tmp_path / "app"
+    package.mkdir()
+    _write_app(package)
+    (tmp_path / "raksa.yaml").write_text(
+        "entry: app/main.py\n" + SQLITE_SEED_YAML, encoding="utf-8"
+    )
+
+    bundle = load_target(tmp_path)
+
+    assert "raksa.yaml" not in bundle.files
+    assert ".raksa_sqlite.json" not in bundle.files
+    assert bundle.files["app/.raksa_sqlite.json"] == (
+        '{"column": "body", "path": "notes.db", "row": {"tenant_id": "tenant-b"}, "table": "notes"}'
+    )
+
+
+def test_a_raksa_yaml_without_a_sqlite_seed_adds_no_file_to_the_bundle(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text("seed: fixed\n", encoding="utf-8")
+
+    bundle = load_target(tmp_path)
+
+    assert set(bundle.files) == {"main.py"}
+
+
+def test_sqlite_seed_row_values_are_kept_as_text(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        SQLITE_SEED_YAML.replace("    tenant_id: tenant-b", "    tenant_id: 2"),
+        encoding="utf-8",
+    )
+
+    config = load_config(tmp_path)
+
+    assert config.sqlite_seed is not None
+    assert config.sqlite_seed.row == {"tenant_id": "2"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  table: notes; DROP TABLE notes",
+        "  table: 1notes",
+        "  table: notes--",
+        "  table: ''",
+        "  column: body, secret",
+        "  column: body; DROP TABLE notes",
+    ],
+)
+def test_a_sqlite_seed_name_that_is_not_an_identifier_is_rejected(
+    tmp_path: Path, line: str
+) -> None:
+    _write_app(tmp_path)
+    field = line.split(":", 1)[0].strip()
+    lines = {
+        "table": "  table: notes",
+        "column": "  column: body",
+    }
+    lines[field] = line
+    (tmp_path / "raksa.yaml").write_text(
+        "sqlite_seed:\n"
+        "  path: notes.db\n" + lines["table"] + "\n" + lines["column"] + "\n"
+        "  row:\n"
+        "    tenant_id: tenant-b\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_config(tmp_path)
+
+    assert f"sqlite_seed.{field}" in str(error.value)
+    assert "identifier" in str(error.value)
+    assert "DROP" not in str(error.value)
+
+
+def test_a_sqlite_seed_row_column_that_is_not_an_identifier_is_rejected(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        "sqlite_seed:\n"
+        "  path: notes.db\n"
+        "  table: notes\n"
+        "  column: body\n"
+        "  row:\n"
+        "    tenant_id or 1=1: tenant-b\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_config(tmp_path)
+
+    assert "sqlite_seed.row" in str(error.value)
+    assert "identifier" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../outside.db", "/etc/notes.db", "data/../../notes.db", "..", "."],
+)
+def test_a_sqlite_seed_path_must_stay_inside_the_sandbox(tmp_path: Path, path: str) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        SQLITE_SEED_YAML.replace("  path: notes.db", f"  path: {path}"), encoding="utf-8"
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_config(tmp_path)
+
+    assert "sqlite_seed.path" in str(error.value)
+
+
+def test_a_sqlite_seed_must_name_a_row(tmp_path: Path) -> None:
+    _write_app(tmp_path)
+    (tmp_path / "raksa.yaml").write_text(
+        "sqlite_seed:\n  path: notes.db\n  table: notes\n  column: body\n  row: {}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LoaderError) as error:
+        load_config(tmp_path)
+
+    assert "sqlite_seed.row" in str(error.value)

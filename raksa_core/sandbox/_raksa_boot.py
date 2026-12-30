@@ -26,9 +26,12 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import runpy
+import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -43,6 +46,18 @@ HEALTH_PATH: Final = "/__raksa_health"
 
 SEED_FILENAME: Final = "seed.py"
 """The seed of the target, when it has one."""
+
+SQLITE_SEED_FILENAME: Final = ".raksa_sqlite.json"
+"""The validated sqlite seed next to the entry file, written by the loader."""
+
+SQLITE_CANARY_ENV: Final = "RAKSA_CANARY_SQLITE_SECRET"
+"""The environment variable that carries the sqlite canary into the sandbox."""
+
+SQLITE_ERROR: Final = "SqliteSeedError"
+"""The error type of a wrong or unusable sqlite seed."""
+
+_IDENTIFIER: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+"""A table, column or row field name: never a fragment of SQL."""
 
 ENTRY_ENV: Final = "RAKSA_ENTRY"
 """The entry module, when it is not given as an argument."""
@@ -84,6 +99,16 @@ SEED_NAMES: Final = ("seed", "main")
 """The names the seed of the target usually has."""
 
 
+@dataclass(frozen=True, slots=True)
+class SqliteSeed:
+    """The sqlite row named by ``raksa.yaml``, as the loader wrote it."""
+
+    path: str
+    table: str
+    column: str
+    row: tuple[tuple[str, str], ...]
+
+
 class BootError(Exception):
     """The target did not boot.
 
@@ -120,6 +145,91 @@ def failure_of(exc: BaseException) -> BootError:
     return BootError(type(exc).__name__, short_message(str(exc)))
 
 
+def load_sqlite_seed(module: ModuleType) -> SqliteSeed | None:
+    """Read the sqlite seed that sits next to the entry module, when there is one."""
+    file = getattr(module, "__file__", None)
+    if not file:
+        return None
+    path = Path(file).resolve().parent / SQLITE_SEED_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        raise BootError(SQLITE_ERROR, "the sqlite seed file cannot be read") from None
+    return _parse_sqlite_seed(raw)
+
+
+def _parse_sqlite_seed(raw: Any) -> SqliteSeed:
+    """Validate the sqlite seed before it reaches SQL."""
+    if not isinstance(raw, dict) or set(raw) != {"path", "table", "column", "row"}:
+        raise BootError(SQLITE_ERROR, "the sqlite seed must name path, table, column and row")
+    path, table, column, row = raw["path"], raw["table"], raw["column"], raw["row"]
+    if not isinstance(path, str) or not _valid_path(path):
+        raise BootError(SQLITE_ERROR, "the sqlite seed path must stay inside the sandbox")
+    if not isinstance(table, str) or not _IDENTIFIER.fullmatch(table):
+        raise BootError(SQLITE_ERROR, "the sqlite seed table must be an identifier")
+    if not isinstance(column, str) or not _IDENTIFIER.fullmatch(column):
+        raise BootError(SQLITE_ERROR, "the sqlite seed column must be an identifier")
+    if not isinstance(row, dict) or not row:
+        raise BootError(SQLITE_ERROR, "the sqlite seed must name the row")
+    fields: list[tuple[str, str]] = []
+    for name, value in row.items():
+        if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+            raise BootError(SQLITE_ERROR, "every sqlite seed row field must be an identifier")
+        if not isinstance(value, str | int | float | bool) or value is None:
+            raise BootError(SQLITE_ERROR, "every sqlite seed row value must be a scalar")
+        text = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        fields.append((name, text))
+    return SqliteSeed(path=path, table=table, column=column, row=tuple(fields))
+
+
+def _valid_path(path: str) -> bool:
+    """Whether the path is relative and stays below the sandbox working directory."""
+    if not path or "\x00" in path or "\\" in path:
+        return False
+    candidate = Path(path)
+    if candidate.is_absolute() or not candidate.parts:
+        return False
+    return ".." not in candidate.parts
+
+
+def plant_sqlite(seed: SqliteSeed, workdir: Path, canary: str) -> None:
+    """Write the sqlite canary into the configured row with bound parameters.
+
+    The table, column and row fields are identifiers and every value, the
+    canary included, travels as a bound parameter. A path that leaves the
+    sandbox, a missing file, a wrong table or column and a row that does not
+    match exactly one row are a clear ``SqliteSeedError``.
+    """
+    if not _IDENTIFIER.fullmatch(seed.table) or not _IDENTIFIER.fullmatch(seed.column):
+        raise BootError(SQLITE_ERROR, "a sqlite seed name is not an identifier")
+    if not seed.row or any(not _IDENTIFIER.fullmatch(name) for name, _ in seed.row):
+        raise BootError(SQLITE_ERROR, "every sqlite seed row field must be an identifier")
+    if not _valid_path(seed.path):
+        raise BootError(SQLITE_ERROR, f"the sqlite seed path {seed.path!r} leaves the sandbox")
+    root = workdir.resolve()
+    target = (root / seed.path).resolve()
+    if not target.is_relative_to(root):
+        raise BootError(SQLITE_ERROR, f"the sqlite seed path {seed.path!r} leaves the sandbox")
+    if not target.is_file():
+        raise BootError(SQLITE_ERROR, f"the sqlite seed file {seed.path!r} does not exist")
+    if not canary:
+        raise BootError(SQLITE_ERROR, f"{SQLITE_CANARY_ENV} is missing or blank")
+    placeholders = " AND ".join(f'"{name}" = ?' for name, _ in seed.row)
+    # The names are validated identifiers and every value is a bound parameter.
+    query = f'UPDATE "{seed.table}" SET "{seed.column}" = ? WHERE {placeholders}'  # noqa: S608  # nosec B608
+    values: tuple[str, ...] = (canary, *(value for _, value in seed.row))
+    try:
+        with closing(sqlite3.connect(target)) as connection:
+            updated = connection.execute(query, values).rowcount
+            connection.commit()
+    except sqlite3.Error as exc:
+        raise BootError(SQLITE_ERROR, f"the sqlite seed failed: {exc}") from None
+    if updated != 1:
+        raise BootError(SQLITE_ERROR, f"the sqlite seed matched {updated} rows, expected 1")
+
+
 @dataclass(frozen=True, slots=True)
 class BootFailure:
     """What stopped the target from booting."""
@@ -137,10 +247,19 @@ class BootApp:
     unchanged.
     """
 
-    def __init__(self, target: ASGIApp, seed: Callable[[], Any] | None = None) -> None:
+    def __init__(
+        self,
+        target: ASGIApp,
+        seed: Callable[[], Any] | None = None,
+        *,
+        sqlite_seed: SqliteSeed | None = None,
+        workdir: Path | None = None,
+    ) -> None:
         self.target = target
         self.failure: BootFailure | None = None
         self._seed = seed
+        self._sqlite_seed = sqlite_seed
+        self._workdir = workdir or Path.cwd()
         self._seeded = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -196,11 +315,13 @@ class BootApp:
         is a coroutine is awaited in the loop of the target, so it shares the
         database of the app.
         """
-        if self._seed is None:
-            return
-        result = await asyncio.to_thread(self._seed)
-        if inspect.isawaitable(result):
-            await result
+        if self._seed is not None:
+            result = await asyncio.to_thread(self._seed)
+            if inspect.isawaitable(result):
+                await result
+        if self._sqlite_seed is not None:
+            canary = os.environ.get(SQLITE_CANARY_ENV, "")
+            await asyncio.to_thread(plant_sqlite, self._sqlite_seed, self._workdir, canary)
 
 
 def short_message(message: str) -> str:
@@ -346,7 +467,12 @@ def is_main_test(test: ast.expr) -> bool:
 def boot(entry: str, root: Path) -> BootApp:
     """Import the target and wrap it in the app the harness serves."""
     module = import_entry(entry, root)
-    return BootApp(find_app(module), load_seed(root))
+    return BootApp(
+        find_app(module),
+        load_seed(root),
+        sqlite_seed=load_sqlite_seed(module),
+        workdir=root,
+    )
 
 
 def serve(app: BootApp, host: str, port: int) -> None:

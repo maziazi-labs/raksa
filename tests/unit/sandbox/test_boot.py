@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -428,3 +429,102 @@ def test_a_booted_target_answers_the_health_route_behind_its_auth_middleware(
     finally:
         process.terminate()
         process.wait(timeout=60)
+
+
+def _notes_db(path: Path) -> None:
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, tenant_id TEXT, body TEXT)")
+        connection.executemany(
+            "INSERT INTO notes VALUES (?, ?, ?)",
+            [(1, "tenant-a", "note a"), (2, "tenant-b", "note b")],
+        )
+
+
+def _note_body(path: Path, note_id: int) -> str:
+    with sqlite3.connect(path) as connection:
+        row = connection.execute("SELECT body FROM notes WHERE id = ?", (note_id,)).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+SQLITE_SEED = boot.SqliteSeed(
+    path="notes.db",
+    table="notes",
+    column="body",
+    row=(("tenant_id", "tenant-b"),),
+)
+SQLITE_CANARY = "0123456789abcdef0123456789abcdef"
+
+
+def test_planting_the_sqlite_canary_updates_only_the_named_row(tmp_path: Path) -> None:
+    database = tmp_path / "notes.db"
+    _notes_db(database)
+
+    boot.plant_sqlite(SQLITE_SEED, tmp_path, SQLITE_CANARY)
+
+    assert _note_body(database, 2) == SQLITE_CANARY
+    assert _note_body(database, 1) == "note a"
+
+
+def test_planting_the_sqlite_canary_binds_the_row_values(tmp_path: Path) -> None:
+    database = tmp_path / "notes.db"
+    _notes_db(database)
+    injected = boot.SqliteSeed(
+        path="notes.db",
+        table="notes",
+        column="body",
+        row=(("tenant_id", "tenant-b' OR '1'='1"),),
+    )
+
+    with pytest.raises(boot.BootError) as error:
+        boot.plant_sqlite(injected, tmp_path, SQLITE_CANARY)
+
+    assert error.value.error == "SqliteSeedError"
+    assert "matched 0 rows" in error.value.message
+    assert _note_body(database, 1) == "note a"
+    assert _note_body(database, 2) == "note b"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("table", "missing", "no such table"),
+        ("column", "missing", "no such column"),
+    ],
+)
+def test_a_wrong_sqlite_table_or_column_is_a_clear_boot_error(
+    tmp_path: Path, field: str, value: str, expected: str
+) -> None:
+    database = tmp_path / "notes.db"
+    _notes_db(database)
+    broken = boot.SqliteSeed(
+        path=SQLITE_SEED.path,
+        table=value if field == "table" else SQLITE_SEED.table,
+        column=value if field == "column" else SQLITE_SEED.column,
+        row=SQLITE_SEED.row,
+    )
+
+    with pytest.raises(boot.BootError) as error:
+        boot.plant_sqlite(broken, tmp_path, SQLITE_CANARY)
+
+    assert error.value.error == "SqliteSeedError"
+    assert expected in error.value.message
+    assert SQLITE_CANARY not in error.value.message
+
+
+@pytest.mark.parametrize("path", ["../outside.db", "/var/notes.db"])
+def test_a_sqlite_seed_path_that_leaves_the_sandbox_is_a_boot_error(
+    tmp_path: Path, path: str
+) -> None:
+    escaping = boot.SqliteSeed(
+        path=path,
+        table=SQLITE_SEED.table,
+        column=SQLITE_SEED.column,
+        row=SQLITE_SEED.row,
+    )
+
+    with pytest.raises(boot.BootError) as error:
+        boot.plant_sqlite(escaping, tmp_path, SQLITE_CANARY)
+
+    assert error.value.error == "SqliteSeedError"
+    assert "leaves" in error.value.message

@@ -73,6 +73,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Literal
 
+from raksa_core.loader import read_sqlite_seed
 from raksa_core.sandbox.base import CanarySet
 from raksa_core.sandbox.canary import (
     CANARY_ENV_VARS,
@@ -160,6 +161,9 @@ _ALWAYS_PLANTED: Final[CanaryType] = "file_canary"
 
 _FILE_BASED_CLASSES: Final[frozenset[VulnClass]] = frozenset({"cmdi", "path_traversal"})
 """The classes whose exploit reads the canary file itself."""
+
+_SQLITE_CLASSES: Final[frozenset[VulnClass]] = frozenset({"idor", "sqli"})
+"""The classes the sqlite seed of ``raksa.yaml`` can seed."""
 
 _CANARY_NAMES: Final[dict[CanaryType, str]] = {
     **{canary_type: name for name, canary_type in CANARY_ENV_VARS},
@@ -982,9 +986,10 @@ def plan_seeding(
     dependency, each class is seeded by the first of its ``CLASS_SECRETS`` that
     is usable: a target that reads ``RAKSA_CANARY_TENANT_B`` or
     ``RAKSA_CANARY_SQLITE_SECRET`` seeds its own IDOR or SQL injection data, a
-    multi-tenant in-memory record can carry the ``in_memory_marker``, and the
-    file canary the sandbox runner always plants seeds command injection and
-    path traversal.
+    multi-tenant in-memory record can carry the ``in_memory_marker``, a
+    ``sqlite_seed`` of ``raksa.yaml`` makes the ``sqlite_secret`` usable for
+    IDOR and SQL injection, and the file canary the sandbox runner always
+    plants seeds command injection and path traversal.
 
     When no flagged class can run, the decision is degraded with
     ``UNSEEDABLE_DYNAMIC_CHECK`` and the static findings are kept. A hard
@@ -999,6 +1004,7 @@ def plan_seeding(
     dependencies = tuple(detect_external_dependencies(files))
     records = tuple(find_in_memory_records(files))
     canary_reads = detect_canary_reads(files)
+    sqlite_ready = read_sqlite_seed(files, bundle.entry_file) is not None
     marker_value = canaries.values.get(_MARKER_CANARY)
     marker = select_in_memory_marker(files, marker_value) if marker_value is not None else None
 
@@ -1009,12 +1015,14 @@ def plan_seeding(
         )
         if not sinks:
             continue
-        canary = None if dependencies else _choose_canary(vuln_class, canary_reads, marker)
+        canary = (
+            None if dependencies else _choose_canary(vuln_class, canary_reads, marker, sqlite_ready)
+        )
         reason: str | None = None
         if dependencies:
             reason = f"the {vuln_class} check cannot be seeded: {_dependency_reason(dependencies)}"
         elif canary is None:
-            problem = _class_problem(vuln_class, canary_reads, files, marker_value)
+            problem = _class_problem(vuln_class, canary_reads, files, marker_value, sqlite_ready)
             reason = f"the {vuln_class} check cannot be seeded: {problem}"
         classes.append(
             ClassSeeding(
@@ -1061,10 +1069,13 @@ def _choose_canary(
     vuln_class: VulnClass,
     canary_reads: Sequence[CanaryType],
     marker: InMemoryMarker | None,
+    sqlite_ready: bool,
 ) -> CanaryType | None:
     """Return the first usable canary of a class, or ``None`` when there is none."""
     for canary in CLASS_SECRETS[vuln_class]:
         if canary in canary_reads:
+            return canary
+        if canary == "sqlite_secret" and sqlite_ready and vuln_class in _SQLITE_CLASSES:
             return canary
         if canary == _MARKER_CANARY and marker is not None:
             return canary
@@ -1078,6 +1089,7 @@ def _class_problem(
     canary_reads: Sequence[CanaryType],
     files: Mapping[str, str],
     marker_value: str | None,
+    sqlite_ready: bool,
 ) -> str:
     """Explain why no canary of a class can be planted."""
     missing_names: list[str] = []
@@ -1085,7 +1097,9 @@ def _class_problem(
     for canary in CLASS_SECRETS[vuln_class]:
         if canary == _MARKER_CANARY:
             marker_problem = _marker_problem(files, marker_value)
-        elif canary == _ALWAYS_PLANTED and vuln_class in _FILE_BASED_CLASSES:
+        elif (canary == _ALWAYS_PLANTED and vuln_class in _FILE_BASED_CLASSES) or (
+            canary == "sqlite_secret" and sqlite_ready and vuln_class in _SQLITE_CLASSES
+        ):
             continue
         elif canary not in canary_reads:
             missing_names.append(_CANARY_NAMES[canary])
