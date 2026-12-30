@@ -20,11 +20,13 @@ import asyncio
 import contextlib
 import secrets
 import shutil
+import tempfile
 import uuid
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Final, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -126,6 +128,8 @@ class ScanEngine:
     llm: StructuredLLM
     runners: tuple[SandboxRunner, ...]
     ledger: LedgerStore
+    ephemeral_ledger_dir: Path | None = None
+    """The temporary directory of an ephemeral ledger, removed on shutdown."""
 
 
 def build_engine(settings: Settings) -> ScanEngine:
@@ -134,6 +138,10 @@ def build_engine(settings: Settings) -> ScanEngine:
     The Docker daemon is not asked here: `DockerRunner` raises
     `SandboxUnavailableError` when it does not answer, and the scan then goes to
     the next runner or ends as `SANDBOX_UNAVAILABLE`.
+
+    An ephemeral run writes its ledger in a fresh temporary directory (mode
+    `0700`) instead of `settings.ledger_path`, so a read-only working directory
+    never stops it.
     """
     selection = select_runner(settings, lambda: shutil.which("docker") is not None)
     runners: list[SandboxRunner] = []
@@ -146,9 +154,14 @@ def build_engine(settings: Settings) -> ScanEngine:
             )
         else:
             runners.append(DockerRunner())
+    ephemeral_dir: Path | None = None
+    ledger_path = settings.ledger_path
+    if settings.ledger_ephemeral:
+        ephemeral_dir = Path(tempfile.mkdtemp(prefix="raksa-ledger-"))
+        ledger_path = ephemeral_dir / "ledger.sqlite3"
     # The scan redacts its own response before it reaches the ledger.
-    ledger = SqliteLedgerStore(settings.ledger_path, redactor=Redactor())
-    return ScanEngine(OpenAICompatibleLLM(settings), tuple(runners), ledger)
+    ledger = SqliteLedgerStore(ledger_path, redactor=Redactor())
+    return ScanEngine(OpenAICompatibleLLM(settings), tuple(runners), ledger, ephemeral_dir)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +228,17 @@ class ScanService:
         for scan_id, scan in list(self._scans.items()):
             if scan.status in _ACTIVE:
                 await self._fail_on_shutdown(scan_id, scan)
+        self._remove_ephemeral_ledger()
+
+    def _remove_ephemeral_ledger(self) -> None:
+        """Delete the temporary ledger directory, best effort: shutdown must end."""
+        directory = self._engine.ephemeral_ledger_dir
+        if directory is None or not directory.exists():
+            return
+        try:
+            shutil.rmtree(directory)
+        except OSError:
+            LOGGER.warning("the ephemeral ledger directory could not be removed", exc_info=True)
 
     async def _sweep(self, runner: DaytonaRunner) -> None:
         """Delete the sandboxes a dead process left behind. It never stops start-up."""
