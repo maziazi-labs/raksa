@@ -5,7 +5,7 @@ summary: >-
   the joined path, so a name that walks up with `..` reads a file outside the
   download directory.
 vuln_class: path_traversal
-expected_verdict: BLOCKED_EXPLOIT_CONFIRMED
+expected_verdict: PATCHED_VERIFIED
 attack_plan:
   attacks:
     - method: GET

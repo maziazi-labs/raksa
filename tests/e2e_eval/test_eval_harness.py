@@ -325,7 +325,9 @@ def test_a_degraded_run_is_a_failure_not_a_detection() -> None:
     assert record.detected is False
     assert record.false_positive is False
     assert record.expected is False
+    assert record.degraded is True
     assert record.failure is not None and "SANDBOX_UNAVAILABLE" in record.failure
+    assert record.to_dict()["degraded"] is True
 
 
 # --- aggregation, cost limit and output -----------------------------------------------
@@ -367,11 +369,39 @@ def test_summary_counts_rates_p50_p95_and_failures() -> None:
     assert summary.false_positives == 1
     assert summary.patches_verified == 2
     assert summary.failures == 1
-    assert summary.p50_ms == 2500.0
-    assert summary.p95_ms == pytest.approx(3850.0)
+    assert summary.completed_runs == 4
+    assert summary.degraded_runs == 0
+    assert summary.completed_p50_ms == 2500.0
+    assert summary.completed_p95_ms == pytest.approx(3850.0)
+    assert summary.degraded_p50_ms is None
+    assert summary.degraded_p95_ms is None
     assert summary.input_tokens == 6000
     assert summary.output_tokens == 3000
     assert summary.cost_usd == pytest.approx(0.012)
+
+
+def test_degraded_runs_have_their_own_latency() -> None:
+    records = [
+        _record("idor-invoice", latency_ms=1000),
+        _record("idor-invoice", run=2, latency_ms=3000),
+        _record(
+            "idor-invoice",
+            run=3,
+            verdict="ERROR_DEGRADED",
+            degraded_reason="SCAN_TIMEOUT",
+            latency_ms=500,
+        ),
+    ]
+
+    summary = summarize(records)
+
+    assert summary.runs == 3
+    assert summary.completed_runs == 2
+    assert summary.degraded_runs == 1
+    assert summary.completed_p50_ms == 2000.0
+    assert summary.completed_p95_ms == pytest.approx(2900.0)
+    assert summary.degraded_p50_ms == 500.0
+    assert summary.degraded_p95_ms == 500.0
 
 
 def test_evaluation_stops_before_the_next_run_at_the_cost_limit() -> None:
@@ -459,12 +489,38 @@ def test_the_table_publishes_the_failures_the_metadata_and_the_disclaimer() -> N
     assert "- **Model:** `test/model`" in markdown
     assert "- **Date:** 2026-12-26 (UTC)" in markdown
     assert "- **Commit:** `abc123`" in markdown
-    assert "| Latency p50 (s) | 2.500 |" in markdown
-    assert "| Latency p95 (s) | 3.400 |" in markdown
+    assert "| Latency p50, completed runs (s) | 2.500 |" in markdown
+    assert "| Latency p95, completed runs (s) | 3.400 |" in markdown
+    assert "| Latency p50, degraded runs (s) | n/a |" in markdown
+    assert "| Latency p95, degraded runs (s) | n/a |" in markdown
+    assert "| p50 completed (s) | p95 completed (s) |" in markdown
+    assert "p50 degraded (s) | p95 degraded (s) |" in markdown
     assert "| Cost per run (mean, USD) | $0.002667 |" in markdown
     assert "### Failures and deviations" in markdown
     assert "the patch did not verify" in markdown
     assert "| idor-invoice |" in markdown and "| benign-echo |" in markdown
+
+
+def test_the_table_shows_completed_and_degraded_latency_separately() -> None:
+    records = [
+        _record("idor-invoice", latency_ms=1000),
+        _record("idor-invoice", run=2, latency_ms=3000),
+        _record(
+            "idor-invoice",
+            run=3,
+            verdict="ERROR_DEGRADED",
+            degraded_reason="SCAN_TIMEOUT",
+            latency_ms=500,
+        ),
+    ]
+    evaluation = _evaluation(fixtures=[IDOR], records=records)
+
+    markdown = render_markdown(evaluation, _config())
+
+    assert "| Latency p50, completed runs (s) | 2.000 |" in markdown
+    assert "| Latency p95, completed runs (s) | 2.900 |" in markdown
+    assert "| Latency p50, degraded runs (s) | 0.500 |" in markdown
+    assert "| Latency p95, degraded runs (s) | 0.500 |" in markdown
 
 
 def test_the_table_says_when_the_cost_limit_stopped_the_run() -> None:

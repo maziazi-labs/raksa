@@ -5,7 +5,7 @@ summary: >-
   the name `....//` survives as `../` and the preview reads a file outside the
   template directory.
 vuln_class: path_traversal
-expected_verdict: BLOCKED_EXPLOIT_CONFIRMED
+expected_verdict: PATCHED_VERIFIED
 attack_plan:
   attacks:
     - method: GET

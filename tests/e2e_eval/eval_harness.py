@@ -150,6 +150,11 @@ class RunRecord:
         return self.verdict == "PATCHED_VERIFIED"
 
     @property
+    def degraded(self) -> bool:
+        """A run that ended as ``ERROR_DEGRADED`` instead of a completed verdict."""
+        return self.verdict == "ERROR_DEGRADED" or self.degraded_reason is not None
+
+    @property
     def expected(self) -> bool:
         """Whether the run returned the verdict ``fixture.yaml`` declares."""
         return self.verdict == self.expected_verdict and self.status == "COMPLETED"
@@ -178,6 +183,7 @@ class RunRecord:
             "detected": self.detected,
             "false_positive": self.false_positive,
             "patch_verified": self.patch_verified,
+            "degraded": self.degraded,
             "degraded_reason": self.degraded_reason,
             "review_reason": self.review_reason,
             "failure": self.failure,
@@ -200,13 +206,17 @@ class Summary:
     runs: int
     vulnerable_runs: int
     benign_runs: int
+    completed_runs: int
+    degraded_runs: int
     detected: int
     false_positives: int
     patches_verified: int
     expected_hits: int
     failures: int
-    p50_ms: float | None
-    p95_ms: float | None
+    completed_p50_ms: float | None
+    completed_p95_ms: float | None
+    degraded_p50_ms: float | None
+    degraded_p95_ms: float | None
     input_tokens: int | None
     output_tokens: int | None
     cost_usd: float | None
@@ -219,13 +229,17 @@ class Summary:
             "runs": self.runs,
             "vulnerable_runs": self.vulnerable_runs,
             "benign_runs": self.benign_runs,
+            "completed_runs": self.completed_runs,
+            "degraded_runs": self.degraded_runs,
             "detected": self.detected,
             "false_positives": self.false_positives,
             "patches_verified": self.patches_verified,
             "expected_hits": self.expected_hits,
             "failures": self.failures,
-            "p50_ms": self.p50_ms,
-            "p95_ms": self.p95_ms,
+            "completed_p50_ms": self.completed_p50_ms,
+            "completed_p95_ms": self.completed_p95_ms,
+            "degraded_p50_ms": self.degraded_p50_ms,
+            "degraded_p95_ms": self.degraded_p95_ms,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cost_usd": self.cost_usd,
@@ -691,8 +705,14 @@ def summarize(
     vulnerable: bool | None = None,
     expected_verdict: str | None = None,
 ) -> Summary:
-    """Count the outcomes and compute the p50/p95 latency and the token totals."""
-    latencies = [record.latency_ms for record in records]
+    """Count the outcomes and compute the latency and token totals.
+
+    Latency is grouped apart: runs that ended as ``ERROR_DEGRADED`` (for
+    example a scan cut by its timeout) have their own p50/p95, separate from
+    the runs that reached a verdict.
+    """
+    completed = [record for record in records if not record.degraded]
+    degraded = [record for record in records if record.degraded]
     return Summary(
         fixture_id=fixture_id,
         vulnerable=vulnerable,
@@ -700,13 +720,17 @@ def summarize(
         runs=len(records),
         vulnerable_runs=sum(1 for record in records if record.vulnerable),
         benign_runs=sum(1 for record in records if not record.vulnerable),
+        completed_runs=len(completed),
+        degraded_runs=len(degraded),
         detected=sum(1 for record in records if record.detected),
         false_positives=sum(1 for record in records if record.false_positive),
         patches_verified=sum(1 for record in records if record.patch_verified),
         expected_hits=sum(1 for record in records if record.expected),
         failures=sum(1 for record in records if not record.expected),
-        p50_ms=percentile_ms(latencies, 0.50),
-        p95_ms=percentile_ms(latencies, 0.95),
+        completed_p50_ms=percentile_ms([record.latency_ms for record in completed], 0.50),
+        completed_p95_ms=percentile_ms([record.latency_ms for record in completed], 0.95),
+        degraded_p50_ms=percentile_ms([record.latency_ms for record in degraded], 0.50),
+        degraded_p95_ms=percentile_ms([record.latency_ms for record in degraded], 0.95),
         input_tokens=_sum_tokens([record.input_tokens for record in records]),
         output_tokens=_sum_tokens([record.output_tokens for record in records]),
         cost_usd=_sum_costs([record.cost_usd for record in records]),
@@ -790,14 +814,18 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
         "| Measure | Value |",
         "| --- | ---: |",
         f"| Runs | {total.runs} |",
+        f"| Completed runs | {total.completed_runs} |",
+        f"| Degraded runs | {total.degraded_runs} |",
         f"| Detection rate (vulnerable fixtures) | "
         f"{_rate(total.detected, total.vulnerable_runs)} |",
         f"| False positives (benign fixtures) | "
         f"{_rate(total.false_positives, total.benign_runs)} |",
         f"| Verified patches (vulnerable fixtures) | "
         f"{_rate(total.patches_verified, total.vulnerable_runs)} |",
-        f"| Latency p50 (s) | {_seconds(total.p50_ms)} |",
-        f"| Latency p95 (s) | {_seconds(total.p95_ms)} |",
+        f"| Latency p50, completed runs (s) | {_seconds(total.completed_p50_ms)} |",
+        f"| Latency p95, completed runs (s) | {_seconds(total.completed_p95_ms)} |",
+        f"| Latency p50, degraded runs (s) | {_seconds(total.degraded_p50_ms)} |",
+        f"| Latency p95, degraded runs (s) | {_seconds(total.degraded_p95_ms)} |",
         f"| Input tokens per run (mean) | {_mean(total.input_tokens, total.runs)} |",
         f"| Output tokens per run (mean) | {_mean(total.output_tokens, total.runs)} |",
         f"| Tokens per run (mean) | "
@@ -808,9 +836,11 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
         "",
         "### Per fixture",
         "",
-        "| Fixture | Kind | Expected | Runs | Detected | False positives | "
-        "Patches verified | p50 (s) | p95 (s) | Input tokens | Output tokens | Cost (USD) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Fixture | Kind | Expected | Runs | Completed | Degraded | Detected | "
+        "False positives | Patches verified | p50 completed (s) | p95 completed (s) | "
+        "p50 degraded (s) | p95 degraded (s) | Input tokens | Output tokens | Cost (USD) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
+        "| ---: | ---: | ---: |",
     ]
     for summary in evaluation.fixtures:
         vulnerable = summary.vulnerable is True
@@ -823,11 +853,15 @@ def render_markdown(evaluation: Evaluation, config: EvalConfig) -> str:
                     kind,
                     f"`{summary.expected_verdict or '—'}`",
                     str(summary.runs),
+                    str(summary.completed_runs),
+                    str(summary.degraded_runs),
                     _rate(summary.detected, summary.vulnerable_runs) if vulnerable else "—",
                     _rate(summary.false_positives, summary.benign_runs) if not vulnerable else "—",
                     _rate(summary.patches_verified, summary.vulnerable_runs) if vulnerable else "—",
-                    _seconds(summary.p50_ms),
-                    _seconds(summary.p95_ms),
+                    _seconds(summary.completed_p50_ms),
+                    _seconds(summary.completed_p95_ms),
+                    _seconds(summary.degraded_p50_ms),
+                    _seconds(summary.degraded_p95_ms),
                     _number(summary.input_tokens),
                     _number(summary.output_tokens),
                     _money(summary.cost_usd),
