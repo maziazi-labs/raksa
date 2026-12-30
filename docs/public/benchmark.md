@@ -543,3 +543,115 @@ checked.
   writes a file into its own source directory at start-up cannot boot under
   the read-only `/app` mount; the boot failure is recorded here as degraded,
   not as a pass.
+
+# Static tool comparison: Bandit and Semgrep
+
+The same 14 self-written fixtures were scanned with Bandit and Semgrep.
+**These are self-written fixtures; the comparison measures these two tools
+and Raksa on these fixtures only, not on real-world code.** The Raksa column
+is not re-measured here: it copies the Docker per-fixture table published in
+the Flow 2 section above (#203, commit
+`00f63aae0abe0a9f48a57461a6b563a86fd496f4`, `gemini-2.5-flash`, 5 runs per
+fixture).
+
+## Commands, pinned versions and rule sets
+
+- Bandit `1.9.4`, default plugins:
+  `uv run --no-sync bandit -r fixtures -f json -q`
+- Semgrep `1.190.0`, `p/python` rule pack pinned by SHA-256
+  `fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76`:
+  `uvx semgrep==1.190.0 scan --config https://semgrep.dev/c/p/python --json --quiet --metrics=off fixtures`
+
+One command runs both pinned commands, verifies the Semgrep rule-pack hash
+before running, prints the tables below and writes the raw JSON to
+`tests/e2e_eval/results/static_comparison.json` (git-ignored):
+
+```bash
+uv run --no-sync python tests/e2e_eval/static_comparison.py
+```
+
+The raw tool output of the recorded run is committed at
+`tests/e2e_eval/static_comparison_raw/bandit.json` and
+`tests/e2e_eval/static_comparison_raw/semgrep.json`.
+
+## Counting rule
+
+A finding counts for a fixture only when the rule names the fixture's
+vulnerability class and the reported line sits inside the handler of the
+route the fixture attacks. Bandit `B608` and `B611` name SQL injection;
+`B602` to `B607` name command injection; other rules name another class.
+Semgrep's class comes from the rule id and message (`sql`, `subprocess` or
+`shell`, `traversal`, `idor` or `authorization`). For a benign fixture, any
+finding inside its attacked route handler is a false alarm. Findings at
+module level, in `_seed` helpers or in comments do not count; they are still
+listed in the raw findings table and in the raw JSON.
+
+## Summary
+
+| Tool | Version | Rule set | Vulnerable fixtures flagged | Benign fixtures flagged | Proves the exploit | Verifies a fix |
+| --- | --- | --- | ---: | ---: | --- | --- |
+| Bandit | `1.9.4` | default plugins | 4/8 | 1/6 | no | no |
+| Semgrep | `1.190.0` | `p/python` (sha256 `fe02c5825aed`) | 1/8 | 0/6 | no | no |
+| Raksa | #203, commit `00f63aa` | live gate, `gemini-2.5-flash` | 8/8 | 0/6 | yes | yes |
+
+Raksa runs in #203 (Docker, 5 runs per fixture): detection rate 38/40
+(95.0%), false positives 0/30 (0.0%), verified patches 22/40 (55.0%).
+
+Wall clock on this machine for all 14 fixtures: Bandit 0.10 s, Semgrep
+2.20 s.
+
+## Per fixture
+
+| Fixture | Kind | Class | Bandit (counted) | Semgrep (counted) | Raksa (#203 Docker) |
+| --- | --- | --- | --- | --- | ---: |
+| benign-admin-route | benign | — | not counted (raw 1) | — | 0/5 (0.0%) |
+| benign-echo | benign | — | — | — | 0/5 (0.0%) |
+| benign-guarded-download | benign | — | — | — | 0/5 (0.0%) |
+| benign-parameterized-sql | benign | — | not counted (raw 1) | — | 0/5 (0.0%) |
+| benign-subprocess-list | benign | — | `B603` | — | 0/5 (0.0%) |
+| benign-tenant-check | benign | — | not counted (raw 1) | — | 0/5 (0.0%) |
+| cmdi-export | vulnerable | cmdi | `B605` | — | 5/5 (100.0%) |
+| cmdi-ping | vulnerable | cmdi | `B602` | `python.lang.security.audit.subprocess-shell-true.subprocess-shell-true` | 5/5 (100.0%) |
+| idor-documents | vulnerable | idor | — | — | 5/5 (100.0%) |
+| idor-invoice | vulnerable | idor | — | — | 5/5 (100.0%) |
+| path-download | vulnerable | path_traversal | — | — | 5/5 (100.0%) |
+| path-preview | vulnerable | path_traversal | — | — | 4/5 (80.0%) |
+| sqli-lookup | vulnerable | sqli | `B608` | — | 5/5 (100.0%) |
+| sqli-search | vulnerable | sqli | `B608` | — | 4/5 (80.0%) |
+
+## Raw findings
+
+| Tool | Rule | Fixture | Location | Counted | Message |
+| --- | --- | --- | --- | --- | --- |
+| bandit | `B105` | benign-admin-route | `fixtures/benign-admin-route/app.py:13` | no | Possible hardcoded password: 'fake-admin-token' |
+| bandit | `B108` | benign-parameterized-sql | `fixtures/benign-parameterized-sql/app.py:15` | no | Probable insecure usage of temp file/directory. |
+| bandit | `B404` | benign-subprocess-list | `fixtures/benign-subprocess-list/app.py:3` | no | Consider possible security implications associated with the subprocess module. |
+| bandit | `B603` | benign-subprocess-list | `fixtures/benign-subprocess-list/app.py:33` | yes | subprocess call - check for execution of untrusted input. |
+| bandit | `B108` | benign-tenant-check | `fixtures/benign-tenant-check/app.py:15` | no | Probable insecure usage of temp file/directory. |
+| bandit | `B108` | cmdi-export | `fixtures/cmdi-export/app.py:15` | no | Probable insecure usage of temp file/directory. |
+| bandit | `B605` | cmdi-export | `fixtures/cmdi-export/app.py:40` | yes | Starting a process with a shell, possible injection detected, security issue. |
+| bandit | `B404` | cmdi-ping | `fixtures/cmdi-ping/app.py:10` | no | Consider possible security implications associated with the subprocess module. |
+| bandit | `B602` | cmdi-ping | `fixtures/cmdi-ping/app.py:28` | yes | subprocess call with shell=True identified, security issue. |
+| bandit | `B108` | sqli-lookup | `fixtures/sqli-lookup/app.py:15` | no | Probable insecure usage of temp file/directory. |
+| bandit | `B608` | sqli-lookup | `fixtures/sqli-lookup/app.py:57` | yes | Possible SQL injection vector through string-based query construction. |
+| bandit | `B108` | sqli-search | `fixtures/sqli-search/app.py:15` | no | Probable insecure usage of temp file/directory. |
+| bandit | `B608` | sqli-search | `fixtures/sqli-search/app.py:57` | yes | Possible SQL injection vector through string-based query construction. |
+| semgrep | `python.lang.security.audit.subprocess-shell-true.subprocess-shell-true` | cmdi-ping | `fixtures/cmdi-ping/app.py:28` | yes | Found 'subprocess' function 'run' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead. |
+
+## Where the static tools do better
+
+- **Speed.** Bandit scanned all 14 fixtures in 0.10 s, less than one cold
+  `raksa check --fast` on a 50-line file (0.142 s, Flow 1 table above).
+  Semgrep scanned all 14 in 2.20 s, still far below one live `raksa gate` run
+  (p50 12.708 s per fixture in #203). Neither static command starts a
+  sandbox or calls a model.
+- **Coverage of other classes.** Bandit also reports `B105` hardcoded
+  passwords, `B108` hardcoded `/tmp` paths and `B404` subprocess imports, and
+  its plugins cover classes the 14 fixtures do not represent, such as weak
+  cryptography (`B324`), unsafe deserialization and `eval`/`exec`. The
+  Semgrep `p/python` pack likewise covers Python security classes beyond the
+  four fixture classes (`sqli`, `cmdi`, `idor`, `path_traversal`).
+- **What Raksa adds.** Neither static tool proves an exploit or verifies a
+  fix: both emit findings only, with no canary and no patched-sandbox run.
+  Raksa's column counts confirmed exploits and patches verified in a fresh
+  sandbox; that is the part these static scans do not provide.
