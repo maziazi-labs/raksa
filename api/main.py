@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.export import create_export_router
+from api.fixtures import create_fixtures_router
 from api.limits import (
     SECURITY_HEADERS,
     DemoLimitsMiddleware,
@@ -72,6 +74,8 @@ def create_app(
         app.add_middleware(DemoLimitsMiddleware, config=limits_config)
     app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(router)
+    app.include_router(create_fixtures_router())
+    app.include_router(create_export_router())
 
     @app.get("/api/v1/health")
     async def health() -> dict[str, str | dict[str, str]]:
