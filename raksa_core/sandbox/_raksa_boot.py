@@ -8,9 +8,10 @@ The rules (from the issue):
   target: a catch-all route of the target can shadow the route of the
   harness, and the middleware of the target can refuse every request it sees;
 * every other scope, the ``lifespan`` included, is passed through unchanged;
-* a read-only bundle is copied to a writable directory, with the source files
-  of the copy still read-only, so a target that creates a file next to its
-  source at start-up can boot without touching the original;
+* a read-only bundle is copied to a writable directory; the copy's source
+  files are mode 0444 so they cannot be opened for writing in place, while
+  its directories are writable so a target can create files next to them,
+  and the read-only original is never touched;
 * ``seed.py``, when the target has one, runs before the first request;
 * a failure prints one JSON line with the exception type and a short message,
   and the process exits with a non-zero code.
@@ -503,8 +504,10 @@ def writable_root(root: Path) -> Path:
 
     A sandbox mounts the bundle read-only, so a target that creates a file
     next to its source at start-up (a SQLite database or a secret file) needs
-    a writable copy. The files of the copy stay read-only; only their
-    directories are writable, and the original is never touched.
+    a writable copy. The copy's source files are mode 0444, so they cannot be
+    opened for writing in place; its directories are writable, so the target
+    can create files next to them or replace them inside the copy. The
+    read-only original is never touched.
     """
     if os.access(root, os.W_OK):
         return root

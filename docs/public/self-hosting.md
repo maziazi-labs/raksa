@@ -44,11 +44,13 @@ build it with ...`, which names the `docker build` command above).
 
 The image holds no target code and no canary value. Every sandbox mounts the
 target read-only at `/app` and plants its own random canaries at start. At
-boot, the harness copies the bundle to a writable private directory whose
-source files stay read-only, and runs the target from that copy. A target that
-creates a file next to its source at start-up (a SQLite database, a secret
-file) therefore boots, while the read-only original and the host source tree
-are never written.
+boot, the harness copies the bundle to a writable private directory and runs
+the target from that copy. The copy's source files are mode `0444`, so they
+cannot be opened for writing in place, while its directories are writable, so
+the target can create files next to them (or remove and replace them inside
+the copy). A target that creates a SQLite database or a secret file next to
+its source at start-up therefore boots, while the read-only original and the
+host source tree are never written.
 
 ### Configure a model
 
@@ -387,8 +389,9 @@ the health route within the boot timeout (60 seconds).
   `Review: Read-only file system: '/etc/app.conf'`. When the runner has no
   message, both say `the target did not start`. Writes next to the target's
   own source (a SQLite database or a secret file created at start-up) are not
-  a boot error: the sandbox runs the target from a writable copy with
-  read-only source files, so those writes stay inside the copy.
+  a boot error: the sandbox runs the target from a writable copy whose source
+  files are mode `0444` (not writable in place) and whose directories are
+  writable, so those writes stay inside the copy.
 - Check that the target imports only sandbox packages and boots without
   external services. A required database, cache or identity provider is
   detected before the sandbox starts and ends the run as
