@@ -3,6 +3,9 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
 
 from raksa_core.recon.routes import extract_routes
 from raksa_core.schemas import EndpointInfo
@@ -338,3 +341,47 @@ def me(
     }
     endpoints = extract_routes(files)
     assert endpoints[0].params == ["q"]
+
+
+def test_non_python_files_are_skipped_without_a_syntax_warning() -> None:
+    files = {
+        "README.md": "# Demo\n\n```python\nnot valid python here(\n",
+        "app/static/app.js": "const x = {a: 1};\nfunction f( {\n",
+        "main.py": """
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/health")
+def health() -> None: ...
+""",
+    }
+    with _captured_recon_logs() as records:
+        endpoints = extract_routes(files)
+    assert [e.path for e in endpoints] == ["/health"]
+    assert not any("syntax error" in record.getMessage() for record in records)
+
+
+def test_check_on_a_bundle_with_readme_prints_no_syntax_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from raksa_cli import main
+    from raksa_cli.main import app
+    from raksa_core.schemas import DependencyCheckResult
+
+    async def fake(manifest: Path) -> DependencyCheckResult:
+        return DependencyCheckResult()
+
+    monkeypatch.setattr(main, "_check_dependencies", fake)
+    (tmp_path / "README.md").write_text("# Demo\n\n```python\nnot valid python here(\n")
+    (tmp_path / "main.py").write_text("from fastapi import FastAPI\n\napp = FastAPI()\n")
+
+    with _captured_recon_logs() as records:
+        result = CliRunner().invoke(app, ["check", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert not any("syntax error" in record.getMessage() for record in records)
+    assert "syntax error" not in result.stdout
+    assert "syntax error" not in result.stderr

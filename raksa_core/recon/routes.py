@@ -31,6 +31,8 @@ def extract_routes(files: dict[str, str]) -> list[EndpointInfo]:
     """
     parsed: dict[str, ast.Module] = {}
     for name in sorted(files):
+        if not name.endswith(".py"):
+            continue
         try:
             parsed[name] = ast.parse(files[name])
         except SyntaxError as exc:
