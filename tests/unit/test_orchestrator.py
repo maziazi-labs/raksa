@@ -24,6 +24,7 @@ from raksa_core.ast_recon import scan_bundle
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import LLMCompletion, LLMProviderError
 from raksa_core.orchestrator import run_gate
+from raksa_core.sandbox._shared import MESSAGE_LIMIT
 from raksa_core.sandbox.base import (
     CanarySet,
     ProbeResult,
@@ -130,12 +131,14 @@ class FakeRunner:
         *,
         unavailable: bool = False,
         boot_error: bool = False,
+        boot_message: str | Callable[[CanarySet], str] = "the target refuses to start",
         on_start: Callable[[], None] | None = None,
     ) -> None:
         self._apps = apps
         self._events = events
         self._unavailable = unavailable
         self._boot_error = boot_error
+        self._boot_message = boot_message
         self._on_start = on_start
         self.sessions: list[FakeSession] = []
         self.canaries: list[CanarySet] = []
@@ -144,7 +147,10 @@ class FakeRunner:
         if self._unavailable:
             raise SandboxUnavailableError("no daemon")
         if self._boot_error:
-            raise SandboxBootError("the target refuses to start")
+            message = (
+                self._boot_message(canaries) if callable(self._boot_message) else self._boot_message
+            )
+            raise SandboxBootError(message)
         if self._on_start is not None:
             self._on_start()
         index = len(self.sessions)
@@ -462,6 +468,86 @@ async def test_a_target_that_does_not_boot_is_degraded() -> None:
     assert run.response.degraded_reason == "SANDBOX_BOOT_ERROR"
     assert run.response.verdict == "ERROR_DEGRADED"
     assert events == ["ledger"]
+
+
+async def test_a_boot_failure_keeps_the_runner_message_in_the_report() -> None:
+    events: list[str] = []
+    reason = "Read-only file system: /app/app/server_secret.txt"
+    runner = FakeRunner((VULNERABLE,), events, boot_error=True, boot_message=reason)
+
+    run = await gate(runner=runner, events=events)
+
+    response = run.response
+    assert response.verdict == "ERROR_DEGRADED"
+    assert response.degraded_reason == "SANDBOX_BOOT_ERROR"
+    assert response.review_reason is not None
+    assert reason in response.review_reason
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.status == "FAILED"
+    assert attack.detail is not None
+    assert reason in attack.detail
+
+
+async def test_a_boot_failure_without_a_runner_message_keeps_the_fallback() -> None:
+    events: list[str] = []
+    runner = FakeRunner((VULNERABLE,), events, boot_error=True, boot_message="")
+
+    run = await gate(runner=runner, events=events)
+
+    response = run.response
+    assert response.verdict == "ERROR_DEGRADED"
+    assert response.degraded_reason == "SANDBOX_BOOT_ERROR"
+    assert response.review_reason == "the target did not start"
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.detail == "the target did not start"
+
+
+async def test_a_canary_in_a_boot_failure_message_never_reaches_the_report() -> None:
+    events: list[str] = []
+    leaked: list[str] = []
+
+    def message(canaries: CanarySet) -> str:
+        canary = canaries.values["tenant_b"]
+        leaked.append(canary)
+        return "could not write " + canary
+
+    runner = FakeRunner((VULNERABLE,), events, boot_error=True, boot_message=message)
+
+    run = await gate(runner=runner, events=events)
+
+    response = run.response
+    assert response.review_reason is not None
+    assert leaked
+    assert leaked[0] not in response.review_reason
+    assert "[CANARY_CAPTURED]" in response.review_reason
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.detail is not None
+    assert leaked[0] not in attack.detail
+
+
+async def test_a_long_boot_failure_message_is_redacted_before_it_is_shortened() -> None:
+    events: list[str] = []
+    leaked: list[str] = []
+
+    def message(canaries: CanarySet) -> str:
+        canary = canaries.values["tenant_b"]
+        leaked.append(canary)
+        return "x" * 180 + canary + "y" * 40
+
+    runner = FakeRunner((VULNERABLE,), events, boot_error=True, boot_message=message)
+
+    run = await gate(runner=runner, events=events)
+
+    response = run.response
+    assert response.review_reason is not None
+    assert leaked
+    assert leaked[0] not in response.review_reason
+    assert "[CANARY_CAPTURED]" in response.review_reason
+    assert len(response.review_reason) == MESSAGE_LIMIT
+    attack = next(trace for trace in response.stages if trace.stage == "attack")
+    assert attack.detail is not None
+    assert leaked[0] not in attack.detail
+    assert len(attack.detail) == MESSAGE_LIMIT
 
 
 async def test_the_next_runner_starts_when_the_first_is_unavailable() -> None:

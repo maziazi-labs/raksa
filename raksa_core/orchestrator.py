@@ -66,6 +66,7 @@ from raksa_core.oracles import captured_canaries
 from raksa_core.patch_lint import lint_patch
 from raksa_core.patching import PatchError, PatchResult, apply_edits
 from raksa_core.redaction import Redactor
+from raksa_core.sandbox._shared import first_line_of
 from raksa_core.sandbox.base import (
     CanarySet,
     ProbeResult,
@@ -348,9 +349,14 @@ class _Scan:
                 session = await runner.start(self._bundle, canaries)
             except SandboxUnavailableError:
                 continue
-            except SandboxBootError:
-                await self._stop_before_patch("the target did not start")
-                raise DegradedError("SANDBOX_BOOT_ERROR", "the target did not start") from None
+            except SandboxBootError as error:
+                # The runner redacts before it shortens its message; do it again
+                # because this detail reaches the stage trace as well as the report.
+                detail = (
+                    first_line_of(self._redactor.redact(str(error))) or "the target did not start"
+                )
+                await self._stop_before_patch(detail)
+                raise DegradedError("SANDBOX_BOOT_ERROR", detail) from None
             self._sessions.append(session)
             self._runner = runner
             self._state.execution_mode = runner.mode
