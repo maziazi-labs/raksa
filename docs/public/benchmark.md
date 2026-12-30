@@ -504,6 +504,15 @@ sandbox mounts the bundle at `/app` read-only, so the write fails before the
 health route answers. No request was sent, no exploit was attempted, no patch
 was proposed or verified, and no model tokens were spent.
 
+The boot failure was fixed after this run by the writable-copy change in
+`raksa_core/sandbox/_raksa_boot.py` (#250, closing #240): the sandbox copies
+the read-only `/app` bundle to a private writable directory and runs the
+target from that copy, whose source files stay read-only while its
+directories are writable, so a target that creates a file next to its source
+at start-up boots. The five `ERROR_DEGRADED` verdicts above remain the record
+of the pinned run; `raksa gate` was not run again on vibe-playground after
+that fix.
+
 ## The 12 planted vulnerabilities: all not tested
 
 The target's `docs/find-the-12-holes.md` names 12 planted vulnerabilities. No
