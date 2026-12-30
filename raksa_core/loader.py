@@ -20,8 +20,11 @@ loader behaves the same with and without a ``git`` binary.
 """
 
 import ast
+import json
 import os
-from pathlib import Path
+import re
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pathspec
@@ -58,6 +61,12 @@ _SKIP_DIRECTORIES = frozenset(
 
 _FALLBACK_ENTRY_NAMES = ("main.py", "app.py")
 
+SQLITE_SEED_FILENAME = ".raksa_sqlite.json"
+"""The reserved bundle file that carries the validated sqlite seed."""
+
+_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+"""A table, column or row field name: never a fragment of SQL."""
+
 
 class LoaderError(Exception):
     """The target could not be turned into a bundle.
@@ -65,6 +74,72 @@ class LoaderError(Exception):
     Raised for every rejected input: an unreadable path, a broken
     ``raksa.yaml``, an ambiguous entry file or a target that is too large.
     """
+
+
+class SqliteSeed(BaseModel):
+    """Where the sandbox plants the sqlite canary, as named by ``raksa.yaml``.
+
+    The path is relative to the working directory of the sandbox, and the table,
+    column and row fields are validated as identifiers. The values of the row
+    are text and reach SQL only as bound parameters.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    """The sqlite file, relative to the root of the sandbox."""
+
+    table: str
+    """The table that holds the row of another tenant."""
+
+    column: str
+    """The column that carries the canary."""
+
+    row: dict[str, str] = Field(min_length=1)
+    """The fields that name the row, as text."""
+
+    @field_validator("path")
+    @classmethod
+    def _inside_sandbox(cls, value: str) -> str:
+        """Refuse an absolute path or a path that leaves the sandbox."""
+        if not value or "\x00" in value or "\\" in value:
+            raise ValueError("must be a relative path inside the sandbox")
+        candidate = PurePosixPath(value)
+        if candidate.is_absolute() or not candidate.parts:
+            raise ValueError("must be a relative path inside the sandbox")
+        if any(part == ".." for part in candidate.parts):
+            raise ValueError("must be a relative path inside the sandbox")
+        return value
+
+    @field_validator("table", "column")
+    @classmethod
+    def _identifier(cls, value: str) -> str:
+        """A table or column name is an identifier, never SQL syntax."""
+        if not _IDENTIFIER.fullmatch(value):
+            raise ValueError("must be a SQL identifier")
+        return value
+
+    @field_validator("row", mode="before")
+    @classmethod
+    def _row_fields(cls, value: Any) -> Any:
+        """Validate the row fields as identifiers and keep their values as text."""
+        if not isinstance(value, dict):
+            return value
+        result: dict[str, str] = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not _IDENTIFIER.fullmatch(key):
+                raise ValueError("every row field must be a SQL identifier")
+            if item is None:
+                raise ValueError(f"{key} must not be null")
+            if isinstance(item, (dict, list, set, tuple)):
+                raise ValueError(f"{key} must be a scalar")
+            if isinstance(item, bool):
+                result[key] = "true" if item else "false"
+            elif isinstance(item, str):
+                result[key] = item
+            else:
+                result[key] = str(item)
+        return result
 
 
 class RaksaConfig(BaseModel):
@@ -86,6 +161,9 @@ class RaksaConfig(BaseModel):
 
     tenant_a_headers: dict[str, str] = Field(default_factory=dict)
     """Headers that identify the tenant the scan belongs to."""
+
+    sqlite_seed: SqliteSeed | None = None
+    """The sqlite row the sandbox plants the sqlite canary in."""
 
     @field_validator("env", "tenant_a_headers", mode="before")
     @classmethod
@@ -215,7 +293,9 @@ def _load_file(target: Path, *, max_total_bytes: int | None) -> TargetBundle:
         raise LoaderError(f"{target} is not a text file")
     size = target.stat().st_size
     _check_size(size, max_total_bytes, name)
-    return TargetBundle(files={name: content}, entry_file=name)
+    files = {name: content}
+    files.update(_sqlite_seed_files(config, name))
+    return TargetBundle(files=files, entry_file=name)
 
 
 def _load_directory(root: Path, *, max_total_bytes: int | None) -> TargetBundle:
@@ -250,7 +330,39 @@ def _load_directory(root: Path, *, max_total_bytes: int | None) -> TargetBundle:
     if not files:
         raise LoaderError(f"{root} holds no file that belongs to the target")
     entry_file = _detect_entry(files, config)
+    files.update(_sqlite_seed_files(config, entry_file))
     return TargetBundle(files=files, entry_file=entry_file)
+
+
+def sqlite_seed_filename(entry_file: str) -> str:
+    """The reserved name of the sqlite seed file next to the entry file."""
+    parent = PurePosixPath(entry_file).parent
+    if str(parent) == ".":
+        return SQLITE_SEED_FILENAME
+    return f"{parent.as_posix()}/{SQLITE_SEED_FILENAME}"
+
+
+def _sqlite_seed_files(config: RaksaConfig, entry_file: str) -> dict[str, str]:
+    """The synthetic file that carries the validated sqlite seed, when there is one."""
+    if config.sqlite_seed is None:
+        return {}
+    payload = json.dumps(config.sqlite_seed.model_dump(), sort_keys=True)
+    return {sqlite_seed_filename(entry_file): payload}
+
+
+def read_sqlite_seed(files: Mapping[str, str], entry_file: str) -> SqliteSeed | None:
+    """The validated sqlite seed a bundle carries, or ``None`` when it has none."""
+    text = files.get(sqlite_seed_filename(entry_file))
+    if text is None:
+        return None
+    try:
+        raw = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    try:
+        return SqliteSeed.model_validate(raw)
+    except ValidationError:
+        return None
 
 
 def _collect_files(root: Path) -> dict[str, Path]:

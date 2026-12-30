@@ -17,10 +17,13 @@ The rules these tests pin down come from issue #50:
   the rest is listed in ``unresolved_sinks``.
 """
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from raksa_core.fixtures import Fixture, list_fixtures
+from raksa_core.loader import load_target
 from raksa_core.redaction import Redactor
 from raksa_core.sandbox.base import CanarySet
 from raksa_core.sandbox.canary import generate_canaries
@@ -964,3 +967,60 @@ def test_the_built_in_fixtures_cover_both_kinds() -> None:
     """An empty list would make the two tests above pass without checking anything."""
     assert VULNERABLE_FIXTURES
     assert BENIGN_FIXTURES
+
+
+# --- sqlite seed described by raksa.yaml ------------------------------------
+
+SQLITE_SEED_YAML = (
+    "sqlite_seed:\n"
+    "  path: notes.db\n"
+    "  table: notes\n"
+    "  column: body\n"
+    "  row:\n"
+    "    tenant_id: tenant-b\n"
+)
+
+SQLITE_APP = """\
+import sqlite3
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/notes/{note_id}")
+def read_note(note_id: int):
+    connection = sqlite3.connect("notes.db")
+    row = connection.execute("SELECT body FROM notes WHERE id = ?", (note_id,)).fetchone()
+    connection.close()
+    return {"body": row[0] if row else None}
+"""
+
+
+def _sqlite_bundle(tmp_path: Path, source: str = SQLITE_APP) -> TargetBundle:
+    """A bundle whose raksa.yaml plants the sqlite canary in a row."""
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    (tmp_path / "raksa.yaml").write_text(SQLITE_SEED_YAML, encoding="utf-8")
+    return load_target(tmp_path)
+
+
+def test_a_configured_sqlite_seed_marks_idor_and_sqli_seedable(tmp_path: Path) -> None:
+    decision = plan_seeding(_sqlite_bundle(tmp_path), _static("idor", "sqli"), _canaries())
+    assert not decision.degraded
+    assert decision.testable_classes == ("idor", "sqli")
+    assert [item.canary for item in decision.classes] == ["sqlite_secret", "sqlite_secret"]
+    assert decision.unresolved_sinks == ()
+
+
+def test_a_sqlite_app_without_the_config_is_still_unseedable() -> None:
+    decision = plan_seeding(_bundle({"app.py": SQLITE_APP}), _static("idor", "sqli"), _canaries())
+    assert decision.degraded
+    assert decision.degraded_reason == "UNSEEDABLE_DYNAMIC_CHECK"
+    assert decision.unseedable_classes == ("idor", "sqli")
+
+
+def test_a_configured_sqlite_seed_keeps_the_file_canary_for_path_traversal(
+    tmp_path: Path,
+) -> None:
+    decision = plan_seeding(_sqlite_bundle(tmp_path), _static("path_traversal"), _canaries())
+    assert not decision.degraded
+    assert decision.classes[0].canary == "file_canary"
