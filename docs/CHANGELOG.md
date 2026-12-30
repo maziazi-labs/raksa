@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.2](https://github.com/maziazi-labs/raksa/compare/v0.9.1...v0.9.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **api:** preserve ephemeral ledger dir in without_docker_runner ([#257](https://github.com/maziazi-labs/raksa/issues/257)) ([b3f4e1e](https://github.com/maziazi-labs/raksa/commit/b3f4e1ebeead5bb414a440d79bdd0bfd33f7a5d1))
+* **api:** serve the fixture picker and report export from the app ([#236](https://github.com/maziazi-labs/raksa/issues/236)) ([9743284](https://github.com/maziazi-labs/raksa/commit/97432841b82ac7210b8ea9743fe092f8bb2a52aa))
+* **core:** find the fixtures directory in the installed image ([#235](https://github.com/maziazi-labs/raksa/issues/235)) ([f073948](https://github.com/maziazi-labs/raksa/commit/f073948994c8ecdf70dd78b55c511acae21cf1fe))
+
 ## [0.9.1](https://github.com/maziazi-labs/raksa/compare/v0.9.0...v0.9.1) (2026-12-30)
 
 
