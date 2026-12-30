@@ -376,8 +376,11 @@ The target did not start in the sandbox: the boot script
 (`raksa_core/sandbox/_raksa_boot.py`) raised, or the target did not answer on
 the health route within the boot timeout (60 seconds).
 
-- `raksa gate` reports `Review: the target did not start`, and the attack
-  stage's trace detail says the same.
+- `raksa gate` reports the runner's boot failure message, redacted and cut to
+  200 characters, and the attack stage's trace detail says the same. For
+  example, a target that writes into the read-only `/app` reports
+  `Review: Read-only file system: '/app/app/server_secret.txt'`. When the
+  runner has no message, both say `the target did not start`.
 - Check that the target imports only sandbox packages and boots without
   external services. A required database, cache or identity provider is
   detected before the sandbox starts and ends the run as
