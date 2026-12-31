@@ -38,11 +38,16 @@ function rowFor(stageName: StageTrace["stage"]): HTMLElement {
   return row;
 }
 
-/** The five data cells of a stage row, in column order. */
+/** Bar, latency, model, input tokens and output tokens of a stage row. */
 function dataCells(stageName: StageTrace["stage"]): string[] {
-  return Array.from(rowFor(stageName).querySelectorAll("td")).map(
-    (cell) => cell.textContent ?? "",
-  );
+  const row = rowFor(stageName);
+  return [
+    row.querySelector('[data-bar="true"]') ? "bar" : "",
+    row.querySelector('[data-cell="latency"]')?.textContent ?? "",
+    row.querySelector("[data-model]")?.getAttribute("data-model") ?? "",
+    row.querySelector("[data-input-tokens]")?.getAttribute("data-input-tokens") ?? "",
+    row.querySelector("[data-output-tokens]")?.getAttribute("data-output-tokens") ?? "",
+  ];
 }
 
 function stageOrder(): (string | null)[] {
@@ -194,7 +199,7 @@ test("renders a degraded trace differently and shows its reason", () => {
 
   const panel = screen.getByRole("region", { name: "Trace" });
   expect(panel.getAttribute("data-degraded")).toBe("true");
-  expect(panel.className).toContain("border-red-300");
+  expect(panel.className).toContain("border-notice-field");
 
   expect(screen.getByText("DEGRADED_STATIC_ONLY")).toBeTruthy();
   expect(screen.getByText("UNSEEDABLE_DYNAMIC_CHECK")).toBeTruthy();
@@ -232,7 +237,7 @@ test("a live run is not marked degraded and has no degraded banner", () => {
 
   const panel = screen.getByRole("region", { name: "Trace" });
   expect(panel.getAttribute("data-degraded")).toBe("false");
-  expect(panel.className).not.toContain("border-red-300");
+  expect(panel.className).not.toContain("border-notice-field");
   expect(screen.getByText("LIVE_DAYTONA_SANDBOX")).toBeTruthy();
   expect(screen.getByText(/The target ran in a Daytona cloud sandbox/)).toBeTruthy();
   expect(screen.queryByText(/Degraded static-only run/)).toBeNull();
@@ -581,4 +586,46 @@ test("updates from polling and announces each change once while the scan runs", 
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+test("draws a bar only for stages with a latency, placed one after the other", () => {
+  render(
+    <TracePanel
+      scan={scan({
+        stages: [
+          stage("recon", "COMPLETED", { latency_ms: 10 }),
+          stage("attack", "COMPLETED", { latency_ms: 60 }),
+          stage("remediation", "COMPLETED", { latency_ms: 30 }),
+          stage("verification", "SKIPPED", { latency_ms: null }),
+          stage("ledger", "COMPLETED", { latency_ms: null }),
+        ],
+      })}
+    />,
+  );
+
+  const bar = (name: StageTrace["stage"]) => rowFor(name).querySelector('[data-bar="true"]');
+  expect(bar("recon")).toBeTruthy();
+  expect(bar("attack")).toBeTruthy();
+  expect(bar("remediation")).toBeTruthy();
+  expect(bar("verification")).toBeNull();
+  expect(bar("ledger")).toBeNull();
+  expect(Number(bar("attack")?.getAttribute("x"))).toBeGreaterThan(
+    Number(bar("recon")?.getAttribute("x") ?? 0),
+  );
+  expect(Number(bar("remediation")?.getAttribute("x"))).toBeGreaterThan(
+    Number(bar("attack")?.getAttribute("x") ?? 0),
+  );
+  expect(Number(bar("attack")?.getAttribute("width"))).toBeGreaterThan(
+    Number(bar("recon")?.getAttribute("width") ?? 0),
+  );
+});
+
+test("uses the execution mode label from GET /api/v1/health when provided", () => {
+  render(
+    <TracePanel
+      scan={scan({ execution_mode: "LIVE_DOCKER_SANDBOX" })}
+      modeLabel="Ran inside a local Docker container."
+    />,
+  );
+  expect(screen.getByText("Ran inside a local Docker container.")).toBeTruthy();
 });

@@ -513,7 +513,9 @@ test("shows a stored COMPLETED answer from the POST without polling GET", async 
   fireEvent.click(screen.getByRole("button", { name: /Invoice IDOR/ }));
   fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
 
-  expect(await screen.findByRole("heading", { name: "Patch verified" })).toBeTruthy();
+  expect(
+    await screen.findByRole("heading", { name: "Exploit proven, verified patch ready" }),
+  ).toBeTruthy();
   expect(requests.filter((url) => url.startsWith(`/api/v1/scans/`))).toEqual([]);
   expect(screen.queryByText(/no longer available/)).toBeNull();
 });
