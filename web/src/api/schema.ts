@@ -58,6 +58,23 @@ export interface EndpointInfo {
   auth_dependencies?: string[];
 }
 
+/**
+ * FixtureSummary
+ * What the picker may show. The expected verdict and the attack plan stay server-side.
+ */
+export interface FixtureSummary {
+  /** Id */
+  id: string;
+  /** Title */
+  title: string;
+  /** Summary */
+  summary: string;
+  /** Vuln Class */
+  vuln_class: "idor" | "sqli" | "cmdi" | "path_traversal" | null;
+  /** Source */
+  source: string;
+}
+
 /** HTTPValidationError */
 export interface HTTPValidationError {
   /** Detail */

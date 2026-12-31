@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Raksa",
-    "version": "0.6.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/api/v1/scans": {
@@ -82,6 +82,78 @@
         }
       }
     },
+    "/api/v1/fixtures": {
+      "get": {
+        "summary": "Get Fixtures",
+        "operationId": "get_fixtures_api_v1_fixtures_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FixtureSummary"
+                  },
+                  "type": "array",
+                  "title": "Response Get Fixtures Api V1 Fixtures Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scans/{scan_id}/export": {
+      "get": {
+        "summary": "Export Scan",
+        "operationId": "export_scan_api_v1_scans__scan_id__export_get",
+        "parameters": [
+          {
+            "name": "scan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scan Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "md",
+                "json"
+              ],
+              "type": "string",
+              "title": "Format"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/health": {
       "get": {
         "summary": "Health",
@@ -93,7 +165,17 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "type": "object"
+                      }
+                    ]
                   },
                   "type": "object",
                   "title": "Response Health Api V1 Health Get"
@@ -255,6 +337,54 @@
         ],
         "title": "EndpointInfo",
         "description": "A route found in the source."
+      },
+      "FixtureSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "vuln_class": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "idor",
+                  "sqli",
+                  "cmdi",
+                  "path_traversal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vuln Class"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "summary",
+          "vuln_class",
+          "source"
+        ],
+        "title": "FixtureSummary",
+        "description": "What the picker may show. The expected verdict and the attack plan stay server-side."
       },
       "HTTPValidationError": {
         "properties": {
