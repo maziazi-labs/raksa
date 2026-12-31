@@ -21,6 +21,7 @@ PRIMARY = "primary/model"
 FALLBACK = "fallback/model"
 API_KEY = "sk-test-secret-do-not-log"
 PROMPT_MARKER = "prompt-secret-do-not-log"
+RESPONSE_MARKER = "response-secret-do-not-log"
 
 
 class Answer(Contract):
@@ -75,10 +76,11 @@ def _invalid(model: str) -> httpx2.Response:
     return httpx2.Response(200, json=_completion(model, "not json"))
 
 
-def _status(status_code: int) -> httpx2.Response:
+def _status(status_code: int, headers: dict[str, str] | None = None) -> httpx2.Response:
     return httpx2.Response(
         status_code,
-        json={"error": {"message": "provider failure", "type": "provider_error"}},
+        headers=headers,
+        json={"error": {"message": RESPONSE_MARKER, "type": "provider_error"}},
     )
 
 
@@ -181,11 +183,43 @@ async def test_429_backs_off_then_succeeds_without_leaking(
 
     assert result.output.value == 7
     assert provider.models == [PRIMARY, PRIMARY]
-    assert provider.delays == [0.5]
+    assert provider.delays == [1.0]
     assert result.input_tokens == 10
     assert result.output_tokens == 5
     assert PROMPT_MARKER not in caplog.text
     assert API_KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("header", "expected_delay"),
+    [
+        ("2", 2.0),
+        ("10", 4.0),
+        ("0", 0.5),
+        ("not-a-number", 1.0),
+    ],
+)
+async def test_429_honors_clamped_retry_after_header(
+    fake_llm: Any, header: str, expected_delay: float
+) -> None:
+    responses = [_status(429, headers={"Retry-After": header}), _valid(PRIMARY, 11)]
+    provider, llm = await fake_llm(lambda _body: responses.pop(0))
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 11
+    assert provider.models == [PRIMARY, PRIMARY]
+    assert provider.delays == [expected_delay]
+
+
+async def test_429_without_header_backs_off_one_then_two_seconds(fake_llm: Any) -> None:
+    responses = [_status(429), _status(429), _valid(PRIMARY, 12)]
+    provider, llm = await fake_llm(lambda _body: responses.pop(0))
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 12
+    assert provider.delays == [1.0, 2.0]
 
 
 async def test_5xx_backs_off_exponentially_then_succeeds(fake_llm: Any) -> None:
@@ -195,7 +229,7 @@ async def test_5xx_backs_off_exponentially_then_succeeds(fake_llm: Any) -> None:
     result = await llm.complete(system="s", user="u", response_model=Answer)
 
     assert result.output.value == 8
-    assert provider.delays == [0.5, 1.0]
+    assert provider.delays == [1.0, 2.0]
 
 
 async def test_primary_down_switches_to_the_fallback_model(fake_llm: Any) -> None:
@@ -211,7 +245,7 @@ async def test_primary_down_switches_to_the_fallback_model(fake_llm: Any) -> Non
     assert result.output.value == 99
     assert result.model == FALLBACK
     assert provider.models == [PRIMARY, PRIMARY, PRIMARY, FALLBACK]
-    assert provider.delays == [0.5, 1.0]
+    assert provider.delays == [1.0, 2.0]
 
 
 async def test_a_non_retryable_error_switches_to_the_fallback_model(
@@ -243,7 +277,7 @@ async def test_both_models_down_raises_one_safe_error(
 
     error = raised.value
     assert provider.models == [PRIMARY, PRIMARY, PRIMARY, FALLBACK, FALLBACK, FALLBACK]
-    assert provider.delays == [0.5, 1.0, 0.5, 1.0]
+    assert provider.delays == [1.0, 2.0, 1.0, 2.0]
     rendered = "".join(traceback.format_exception(error))
     assert PROMPT_MARKER not in str(error)
     assert API_KEY not in str(error)
@@ -251,8 +285,86 @@ async def test_both_models_down_raises_one_safe_error(
     assert API_KEY not in rendered
     assert PROMPT_MARKER not in caplog.text
     assert API_KEY not in caplog.text
+    assert RESPONSE_MARKER not in caplog.text
     assert error.__cause__ is None
     assert error.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("handler_error", "failure_class", "status_code"),
+    [
+        (_status(429), "rate_limit_429", 429),
+        (_status(503), "upstream_5xx", 503),
+        (_status(401), "non_retryable_api_error", 401),
+    ],
+)
+async def test_provider_failures_log_only_safe_classification(
+    fake_llm: Any,
+    caplog: pytest.LogCaptureFixture,
+    handler_error: httpx2.Response,
+    failure_class: str,
+    status_code: int | None,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    _provider, llm = await fake_llm(lambda _body: handler_error, fallback_model="")
+
+    with pytest.raises(LLMProviderError):
+        await llm.complete(system="s", user=PROMPT_MARKER, response_model=Answer)
+
+    failures = [record for record in caplog.records if hasattr(record, "failure_class")]
+    assert failures
+    for record in failures:
+        assert record.failure_class == failure_class
+        assert record.status_code == status_code
+        assert record.model == PRIMARY
+        assert record.attempt in {1, 2, 3}
+        assert PROMPT_MARKER not in record.getMessage()
+        assert API_KEY not in record.getMessage()
+        assert RESPONSE_MARKER not in record.getMessage()
+    assert PROMPT_MARKER not in caplog.text
+    assert API_KEY not in caplog.text
+    assert RESPONSE_MARKER not in caplog.text
+
+
+async def test_connection_timeout_is_classified(
+    fake_llm: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def handler(_body: dict[str, Any]) -> httpx2.Response:
+        raise httpx2.ConnectTimeout("timed out")
+
+    _provider, llm = await fake_llm(handler, fallback_model="")
+
+    with pytest.raises(LLMProviderError):
+        await llm.complete(system="s", user="u", response_model=Answer)
+
+    failures = [record for record in caplog.records if hasattr(record, "failure_class")]
+    assert failures
+    assert {record.failure_class for record in failures} == {"connection_timeout"}
+    assert {record.status_code for record in failures} == {None}
+
+
+async def test_instructor_error_hands_off_to_the_fallback_model(
+    fake_llm: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def handler(body: dict[str, Any]) -> httpx2.Response:
+        if body["model"] == PRIMARY:
+            return _invalid(PRIMARY)
+        return _valid(FALLBACK, 21)
+
+    provider, llm = await fake_llm(handler)
+
+    result = await llm.complete(system="s", user="u", response_model=Answer)
+
+    assert result.output.value == 21
+    assert result.model == FALLBACK
+    assert provider.models == [PRIMARY, PRIMARY, PRIMARY, FALLBACK]
+    failures = [record for record in caplog.records if hasattr(record, "failure_class")]
+    assert {record.failure_class for record in failures} == {"schema_validation"}
+    assert {record.status_code for record in failures} == {None}
 
 
 async def test_no_model_configured_is_a_provider_error(fake_llm: Any) -> None:
