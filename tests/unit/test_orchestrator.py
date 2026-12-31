@@ -24,6 +24,8 @@ from raksa_core.ast_recon import scan_bundle
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import LLMCompletion, LLMProviderError
 from raksa_core.orchestrator import run_gate
+from raksa_core.redaction import CANARY_CAPTURED, Redactor
+from raksa_core.report import render_json, render_markdown
 from raksa_core.sandbox._shared import MESSAGE_LIMIT
 from raksa_core.sandbox.base import (
     CanarySet,
@@ -43,6 +45,7 @@ from raksa_core.schemas import (
     TargetBundle,
 )
 from raksa_core.settings import Settings
+from raksa_core.transcript import BODY_CUT_MARKER, MAX_BODY_BYTES
 from raksa_core.verifier import OwnerRead
 
 FIXTURE = load_fixture(Path(__file__).resolve().parents[2] / "fixtures" / "idor-invoice")
@@ -384,6 +387,136 @@ async def test_a_patch_that_closes_the_leak_is_verified() -> None:
         ("recon", "attack", "remediation", "verification", "ledger"), "COMPLETED"
     )
     assert response.run_digest == "digest-1"
+
+
+async def test_each_exploit_has_a_verify_transcript_for_the_same_request() -> None:
+    run = await gate()
+
+    response = run.response
+    exploits = [item for item in response.transcripts if item.phase == "exploit"]
+    replays = [item for item in response.transcripts if item.phase == "verify"]
+    assert exploits
+    assert len(replays) == len(exploits)
+    for attack, replay in zip(exploits, replays, strict=True):
+        assert replay.request == attack.request
+        assert replay.vuln_class == attack.vuln_class
+        assert replay.status == 404
+        assert CANARY_CAPTURED in attack.body
+        assert CANARY_CAPTURED not in replay.body
+
+
+async def test_a_failed_patch_keeps_the_verify_transcripts_of_the_last_attempt() -> None:
+    run = await gate(VULNERABLE, llm=FakeLLM([cosmetic()]))
+
+    response = run.response
+    exploits = [item for item in response.transcripts if item.phase == "exploit"]
+    replays = [item for item in response.transcripts if item.phase == "verify"]
+    assert exploits
+    assert len(replays) == len(exploits)
+    for attack, replay in zip(exploits, replays, strict=True):
+        assert replay.request == attack.request
+        assert replay.vuln_class == attack.vuln_class
+        assert replay.status == 200
+        assert CANARY_CAPTURED in replay.body
+
+
+async def test_a_recovering_retry_keeps_only_the_replays_of_the_last_attempt() -> None:
+    run = await gate(VULNERABLE, VULNERABLE, FIXED, llm=FakeLLM([cosmetic(), fix()]))
+
+    response = run.response
+    exploits = [item for item in response.transcripts if item.phase == "exploit"]
+    replays = [item for item in response.transcripts if item.phase == "verify"]
+    assert response.verdict == "PATCHED_VERIFIED"
+    assert len(replays) == len(exploits)
+    assert all(replay.status == 404 for replay in replays)
+    assert all(CANARY_CAPTURED not in replay.body for replay in replays)
+
+
+async def test_no_canary_of_the_second_sandbox_reaches_response_report_or_ledger() -> None:
+    settings = Settings(_env_file=None, max_patch_attempts=1)
+    run = await gate(VULNERABLE, llm=FakeLLM([cosmetic()]), settings=settings)
+
+    second = list(run.runner.canaries[1].values.values())
+    assert second
+    replays = [item for item in run.response.transcripts if item.phase == "verify"]
+    assert replays and all(CANARY_CAPTURED in replay.body for replay in replays)
+    response = run.response.model_dump_json()
+    report_json = render_json(run.response, redactor=Redactor())
+    report_markdown = render_markdown(run.response, redactor=Redactor())
+    ledger = json.dumps([scan.model_dump(mode="json") for scan in run.ledger.scans])
+    for value in second:
+        assert value not in response
+        assert value not in report_json
+        assert value not in report_markdown
+        assert value not in ledger
+
+
+async def test_a_verify_transcript_applies_the_body_size_limit() -> None:
+    def large_refusal(canaries: CanarySet) -> Handler:
+        fixed = FIXED(canaries)
+
+        def handle(request: HttpRequestSpec) -> ProbeResult:
+            if request.headers == TENANT_A and request.path.startswith("/invoices/2"):
+                return _json(request, 403, {"detail": "forbidden", "pad": "x" * 12_000})
+            return fixed(request)
+
+        return handle
+
+    run = await gate(VULNERABLE, large_refusal)
+
+    replays = [item for item in run.response.transcripts if item.phase == "verify"]
+    assert replays
+    for replay in replays:
+        assert len(replay.body.encode("utf-8")) <= MAX_BODY_BYTES
+        assert BODY_CUT_MARKER in replay.body
+
+
+async def test_a_patch_whose_sandbox_does_not_start_adds_no_verify_transcript() -> None:
+    events: list[str] = []
+    runner = FakeRunner((VULNERABLE, FIXED), events)
+    start = runner.start
+    started = 0
+
+    async def fail_on_second(bundle: TargetBundle, canaries: CanarySet) -> FakeSession:
+        nonlocal started
+        started += 1
+        if started > 1:
+            raise SandboxBootError("the patched application did not start")
+        return await start(bundle, canaries)
+
+    runner.start = fail_on_second  # type: ignore[method-assign]
+    run = await gate(runner=runner, settings=Settings(_env_file=None, max_patch_attempts=1))
+
+    response = run.response
+    assert response.verdict == "NEEDS_HUMAN_REVIEW"
+    assert any(item.phase == "exploit" for item in response.transcripts)
+    assert not [item for item in response.transcripts if item.phase == "verify"]
+
+
+async def test_a_retry_whose_sandbox_does_not_start_drops_the_earlier_replays() -> None:
+    events: list[str] = []
+    runner = FakeRunner((VULNERABLE, VULNERABLE), events)
+    start = runner.start
+    started = 0
+
+    async def fail_on_third(bundle: TargetBundle, canaries: CanarySet) -> FakeSession:
+        nonlocal started
+        started += 1
+        if started > 2:
+            raise SandboxBootError("the patched application did not start")
+        return await start(bundle, canaries)
+
+    runner.start = fail_on_third  # type: ignore[method-assign]
+    run = await gate(
+        runner=runner,
+        llm=FakeLLM([cosmetic(), cosmetic()]),
+        settings=Settings(_env_file=None, max_patch_attempts=2),
+    )
+
+    response = run.response
+    assert response.verdict == "NEEDS_HUMAN_REVIEW"
+    assert any(item.phase == "exploit" for item in response.transcripts)
+    assert not [item for item in response.transcripts if item.phase == "verify"]
 
 
 async def test_a_confirmed_exploit_without_a_patch_is_blocked() -> None:
