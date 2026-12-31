@@ -4,9 +4,20 @@ import { useEffect, useRef } from "react";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { Docs } from "./pages/Docs";
+import { ActionGuide } from "./pages/ActionGuide";
+import { CliGuide } from "./pages/CliGuide";
+import { McpGuide } from "./pages/McpGuide";
 import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
-import { useHashRoute } from "./router";
+import { useHashRoute, type RouteId } from "./router";
+
+function routePage(id: RouteId) {
+  if (id === "home") return <Home />;
+  if (id === "cli") return <CliGuide />;
+  if (id === "mcp") return <McpGuide />;
+  if (id === "action") return <ActionGuide />;
+  return <Playground />;
+}
 
 export function App() {
   const { route, docPath } = useHashRoute();

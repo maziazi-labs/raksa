@@ -5,6 +5,9 @@ export const ROUTES = [
   { id: "home", path: "/", label: "Home" },
   { id: "playground", path: "/playground", label: "Playground" },
   { id: "docs", path: "/docs", label: "Docs" },
+  { id: "cli", path: "/cli", label: "CLI" },
+  { id: "mcp", path: "/mcp", label: "MCP" },
+  { id: "action", path: "/action", label: "GitHub Action" },
 ] as const;
 
 export type RouteInfo = (typeof ROUTES)[number];
