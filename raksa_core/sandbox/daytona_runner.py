@@ -98,6 +98,12 @@ PROBE_TIMEOUT: Final = 30
 START_ATTEMPTS: Final = 4
 """How many sandboxes one start may try when their hosts cannot isolate a target."""
 
+MAX_TRANSIENT_RETRIES: Final = 1
+"""How often one start repeats a sandbox that Daytona could not provision."""
+
+TRANSIENT_RETRY_PAUSE: Final = 2.0
+"""The wait before a sandbox that failed for a transient reason is tried again, in seconds."""
+
 DELETE_ATTEMPTS: Final = 3
 DELETE_PAUSE: Final = 0.5
 """How often a failed deletion is repeated, and the wait in between."""
@@ -107,6 +113,10 @@ _log = get_logger(__name__)
 
 class _UnsuitableHostError(SandboxUnavailableError):
     """The launcher refused the host, before it started the target."""
+
+
+class _TransientDaytonaError(SandboxUnavailableError):
+    """Daytona could not provision the sandbox now, and may on another call."""
 
 
 class DaytonaRunner:
@@ -143,9 +153,17 @@ class DaytonaRunner:
         """
         files = _files_of(bundle, canaries)
         attempt = 1
+        transient_retries = 0
         while True:
             try:
                 return await self._start_once(files, bundle.entry_file, canaries)
+            except _TransientDaytonaError as error:
+                if transient_retries >= MAX_TRANSIENT_RETRIES:
+                    raise
+                transient_retries += 1
+                _log.info("attempt %d met a transient failure: %s", attempt, error)
+                await asyncio.sleep(TRANSIENT_RETRY_PAUSE)
+                continue
             except _UnsuitableHostError as error:
                 if attempt == START_ATTEMPTS:
                     raise
@@ -180,6 +198,8 @@ class DaytonaRunner:
                 failure = SandboxBootError(message)
             elif isinstance(error, _UnsuitableHostError):
                 failure = _UnsuitableHostError(message)
+            elif _is_transient_daytona_error(error):
+                failure = _TransientDaytonaError(message)
             else:
                 failure = SandboxUnavailableError(message)
         # Raised out here, so the original is not the context of the new error.
@@ -450,6 +470,22 @@ def _results_of(output: str) -> list[ProbeResult] | None:
         return [ProbeResult.model_validate(result) for result in document]
     except (ValueError, ValidationError):
         return None
+
+
+def _is_transient_daytona_error(error: Exception) -> bool:
+    """Whether the same call can succeed when it is made again.
+
+    A rate limit, a fault of the service and a timeout are worth one more call.
+    A missing snapshot, a refused key and a call the service does not accept
+    are not: they fail the same way every time.
+    """
+    if not isinstance(error, DaytonaCallError) or isinstance(error, SnapshotMissingError):
+        return False
+    if error.status_code == 429:
+        return True
+    if error.status_code is not None:
+        return 500 <= error.status_code < 600
+    return "timeout" in str(error).lower()
 
 
 def _discard(factory: DaytonaFactory, name: str, sandbox_id: str | None) -> None:

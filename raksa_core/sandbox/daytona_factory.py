@@ -38,6 +38,11 @@ REQUEST_TIMEOUT: Final = 15.0
 class DaytonaCallError(RuntimeError):
     """A call to Daytona failed. The message holds no text of the SDK."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        """The HTTP status of the answer, when Daytona gave one."""
+
 
 class SnapshotMissingError(DaytonaCallError):
     """The account does not hold the snapshot the sandbox starts from."""
@@ -214,7 +219,10 @@ def _failure_of(action: str, error: Exception) -> DaytonaCallError:
         return SnapshotMissingError("the snapshot does not exist")
     status: Any = getattr(error, "status_code", None)
     suffix = f" (HTTP {status})" if isinstance(status, int) else ""
-    return DaytonaCallError(f"daytona could not {action}: {type(error).__name__}{suffix}")
+    return DaytonaCallError(
+        f"daytona could not {action}: {type(error).__name__}{suffix}",
+        status_code=status if isinstance(status, int) else None,
+    )
 
 
 def _moment(value: object) -> datetime | None:
