@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import Any
@@ -18,14 +19,15 @@ from api.limits import (
     REPLAY_NOTE,
     SECURITY_HEADERS,
     LimitsConfig,
+    ReplayScanService,
     without_docker_runner,
 )
 from api.main import create_app
-from api.scans import ScanEngine
+from api.scans import ScanEngine, ScanRequest
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import StructuredLLM
 from raksa_core.sandbox.docker_runner import DockerRunner
-from raksa_core.schemas import ScanResponse, StageTrace
+from raksa_core.schemas import DualOracleResult, ScanResponse, StageTrace, Verdict
 from raksa_core.settings import Settings
 
 FIXTURE = load_fixture(Path(__file__).resolve().parents[3] / "fixtures" / "idor-invoice")
@@ -389,6 +391,110 @@ def test_the_daily_budget_replays_a_stored_fixture_result(gate: FakeGate) -> Non
     assert custom.status_code == 429
     assert int(custom.headers["retry-after"]) >= 1
     assert len(gate.calls) == 1
+
+
+def completed_scan(scan_id: str, verdict: Verdict) -> ScanResponse:
+    """A COMPLETED response that carries the evidence `verdict` requires."""
+    fields: dict[str, Any] = {"scan_id": scan_id, "status": "COMPLETED", "verdict": verdict}
+    if verdict == "PATCHED_VERIFIED":
+        fields["unified_diff"] = "--- a/app.py\n+++ b/app.py\n"
+        fields["oracle_result"] = DualOracleResult(
+            boot_ok=True,
+            health_status=200,
+            exploit_blocked=True,
+            canary_leaked=False,
+            smoke_tests_passed=True,
+            promoted_smoke_count=1,
+        )
+    if verdict == "NEEDS_HUMAN_REVIEW":
+        fields["review_reason"] = "no patch passed the oracle"
+    if verdict == "ERROR_DEGRADED":
+        fields["degraded_reason"] = "SANDBOX_UNAVAILABLE"
+        fields["execution_mode"] = "DEGRADED_STATIC_ONLY"
+    return ScanResponse.model_validate(fields)
+
+
+class VerdictGate:
+    """Stands in for `run_gate`: answers each scan with the next queued verdict."""
+
+    def __init__(self, *verdicts: Verdict) -> None:
+        self.verdicts = list(verdicts)
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, bundle: Any, **kwargs: Any) -> ScanResponse:
+        self.calls.append({"bundle": bundle, **kwargs})
+        return completed_scan(kwargs["scan_id"], self.verdicts.pop(0))
+
+
+async def replay_service(monkeypatch: pytest.MonkeyPatch, gate: VerdictGate) -> ReplayScanService:
+    monkeypatch.setattr(scans_module, "run_gate", gate)
+    service = ReplayScanService(DEMO_SETTINGS, make_engine(), fixtures={FIXTURE.spec.id: FIXTURE})
+    await service.start()
+    return service
+
+
+async def run_fixture_scan(service: ReplayScanService, fixture_id: str) -> ScanResponse:
+    queued = await service.submit(ScanRequest(fixture_id=fixture_id))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        scan = await service.get(queued.scan_id)
+        if scan is not None and scan.status in {"COMPLETED", "FAILED"}:
+            return scan
+        await asyncio.sleep(0.01)
+    raise AssertionError("the scan never finished")
+
+
+@pytest.mark.parametrize("verdict", ["PATCHED_VERIFIED", "PASS_NO_EXPLOIT_CONFIRMED"])
+async def test_a_clean_fixture_verdict_is_remembered(
+    monkeypatch: pytest.MonkeyPatch, verdict: Verdict
+) -> None:
+    gate = VerdictGate(verdict)
+    service = await replay_service(monkeypatch, gate)
+    try:
+        scan = await run_fixture_scan(service, FIXTURE.spec.id)
+    finally:
+        await service.stop()
+
+    stored = service.replay(FIXTURE.spec.id)
+    assert stored is not None
+    assert stored.scan_id == scan.scan_id
+    assert stored.verdict == verdict
+    assert service._fixture_of_scan == {}
+
+
+@pytest.mark.parametrize("verdict", ["ERROR_DEGRADED", "NEEDS_HUMAN_REVIEW"])
+async def test_a_transient_verdict_does_not_overwrite_a_clean_replay(
+    monkeypatch: pytest.MonkeyPatch, verdict: Verdict
+) -> None:
+    gate = VerdictGate("PASS_NO_EXPLOIT_CONFIRMED", verdict)
+    service = await replay_service(monkeypatch, gate)
+    try:
+        clean = await run_fixture_scan(service, FIXTURE.spec.id)
+        transient = await run_fixture_scan(service, FIXTURE.spec.id)
+    finally:
+        await service.stop()
+
+    assert transient.verdict == verdict
+    stored = service.replay(FIXTURE.spec.id)
+    assert stored is not None
+    assert stored.scan_id == clean.scan_id
+    assert stored.verdict == "PASS_NO_EXPLOIT_CONFIRMED"
+    assert service._fixture_of_scan == {}
+
+
+@pytest.mark.parametrize("verdict", ["ERROR_DEGRADED", "NEEDS_HUMAN_REVIEW"])
+async def test_a_transient_verdict_alone_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch, verdict: Verdict
+) -> None:
+    gate = VerdictGate(verdict)
+    service = await replay_service(monkeypatch, gate)
+    try:
+        await run_fixture_scan(service, FIXTURE.spec.id)
+    finally:
+        await service.stop()
+
+    assert service.replay(FIXTURE.spec.id) is None
+    assert service._fixture_of_scan == {}
 
 
 # --- security surface -------------------------------------------------------------------
