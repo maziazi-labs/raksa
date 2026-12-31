@@ -62,7 +62,7 @@ const FACTS: readonly Fact[] = [
   {
     picture: "slow",
     number: "6 to 7 months",
-    text: "to fix half of the top three kinds of flaw, even in teams that take security seriously.",
+    text: "to fix half of the top three kinds of flaw.",
     source: "Veracode, quoting the 2026 Verizon DBIR",
     href: SOURCE.veracodeDbir,
   },

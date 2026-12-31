@@ -76,6 +76,7 @@ test("uses the wording and limits of the sources", () => {
   expect(text.toLowerCase()).not.toContain("lovable");
   expect(text).toContain("Veracode, quoting the 2026 Verizon DBIR");
   expect(text).toContain("global average cost of a data breach");
+  expect(text).not.toContain("take security seriously");
 });
 
 test("uses plain words above What you get and promises no guarantee", () => {
