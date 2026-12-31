@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn, cast
 
 import typer
 
@@ -42,6 +42,9 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+EXAMPLES = ("idor-invoice", "sqli-search", "benign-admin-route")
+"""The built-in example targets bundled as package data."""
 
 ledger_app = typer.Typer(help="Inspect the audit ledger.", no_args_is_help=True)
 app.add_typer(ledger_app, name="ledger")
@@ -114,7 +117,13 @@ def version() -> None:
 
 @app.command()
 def check(
-    path: Annotated[Path, typer.Argument(exists=True, help="File or directory to check.")],
+    path: Annotated[
+        Path | None, typer.Argument(exists=True, help="File or directory to check.")
+    ] = None,
+    example: Annotated[
+        str | None,
+        typer.Option("--example", help="Check a built-in example without cloning the repo."),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
     fast: Annotated[
         bool,
@@ -123,6 +132,8 @@ def check(
 ) -> None:
     """Run the fast, read-only static checks (Flow 1)."""
     import asyncio
+    from contextlib import ExitStack
+    from importlib.resources import as_file, files
 
     from raksa_cli.exit_codes import BLOCK, DEGRADED, PASS
     from raksa_cli.render import plain, render_check, render_check_json
@@ -131,42 +142,55 @@ def check(
     from raksa_core.logging import get_logger
     from raksa_core.schemas import StaticScanResult
 
-    scan = StaticScanResult()
-    trace = _TraceWatcher()
-    if not _is_manifest(path):
+    if example is not None and path is not None:
+        raise typer.BadParameter("cannot be combined with a path", param_hint="--example")
+    if example is None and path is None:
+        raise typer.BadParameter("give a path or --example", param_hint="path")
+    if example is not None and example not in EXAMPLES:
+        raise typer.BadParameter(
+            f"unknown example {example!r}; valid examples: {', '.join(EXAMPLES)}",
+            param_hint="--example",
+        )
+    with ExitStack() as resources:
+        if example is not None:
+            path = resources.enter_context(as_file(files("fixtures").joinpath(example)))
+        path = cast("Path", path)
+        scan = StaticScanResult()
+        trace = _TraceWatcher()
+        if not _is_manifest(path):
+            try:
+                bundle = load_target(path)
+            except (LoaderError, OSError, ValueError) as error:
+                typer.echo(f"raksa check: {plain(str(error))}", err=True)
+                raise typer.Exit(DEGRADED) from None
+            logger = get_logger("core.recon")
+            logger.addHandler(trace)
+            try:
+                scan = scan_bundle(bundle)
+            finally:
+                logger.removeHandler(trace)
+
+        manifest = path if path.is_dir() or _is_manifest(path) else path.parent
         try:
-            bundle = load_target(path)
-        except (LoaderError, OSError, ValueError) as error:
-            typer.echo(f"raksa check: {plain(str(error))}", err=True)
+            dependencies = asyncio.run(_check_dependencies(manifest))
+        except (ManifestError, OSError, ValueError) as error:
+            typer.echo(f"raksa check: dependency check failed: {plain(str(error))}", err=True)
             raise typer.Exit(DEGRADED) from None
-        logger = get_logger("core.recon")
-        logger.addHandler(trace)
-        try:
-            scan = scan_bundle(bundle)
-        finally:
-            logger.removeHandler(trace)
 
-    manifest = path if path.is_dir() or _is_manifest(path) else path.parent
-    try:
-        dependencies = asyncio.run(_check_dependencies(manifest))
-    except (ManifestError, OSError, ValueError) as error:
-        typer.echo(f"raksa check: dependency check failed: {plain(str(error))}", err=True)
-        raise typer.Exit(DEGRADED) from None
+        if trace.unchecked:
+            typer.echo(f"raksa check: not checked: {plain(', '.join(trace.unchecked))}", err=True)
+        typer.echo(
+            render_check_json(scan, dependencies, unchecked=trace.unchecked)
+            if json_output
+            else render_check(scan, dependencies, unchecked=trace.unchecked)
+        )
 
-    if trace.unchecked:
-        typer.echo(f"raksa check: not checked: {plain(', '.join(trace.unchecked))}", err=True)
-    typer.echo(
-        render_check_json(scan, dependencies, unchecked=trace.unchecked)
-        if json_output
-        else render_check(scan, dependencies, unchecked=trace.unchecked)
-    )
-
-    statuses = {item.status for item in dependencies.packages}
-    if trace.failed or trace.unchecked or "UNVERIFIED_OFFLINE" in statuses:
-        raise typer.Exit(DEGRADED)
-    if scan.dangerous_sinks or scan.bandit_findings or "HALLUCINATED_404" in statuses:
-        raise typer.Exit(BLOCK)
-    raise typer.Exit(PASS)
+        statuses = {item.status for item in dependencies.packages}
+        if trace.failed or trace.unchecked or "UNVERIFIED_OFFLINE" in statuses:
+            raise typer.Exit(DEGRADED)
+        if scan.dangerous_sinks or scan.bandit_findings or "HALLUCINATED_404" in statuses:
+            raise typer.Exit(BLOCK)
+        raise typer.Exit(PASS)
 
 
 def _is_manifest(path: Path) -> bool:
