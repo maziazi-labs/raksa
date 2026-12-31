@@ -28,6 +28,32 @@ npm --prefix web test && npm --prefix web run build
 `tests/sandbox` needs Docker: `uv run pytest tests/sandbox`. `tests/e2e_eval` calls
 paid services: `uv run pytest tests/e2e_eval -m live`. Both suites are still empty.
 
+## Dashboard on the real core
+
+Build the sandbox image once, then start the API and the Vite dev server in two
+terminals (after `uv sync --locked --all-extras`):
+
+```bash
+docker build -f raksa_core/sandbox/docker.Dockerfile -t raksa-sandbox:local raksa_core/sandbox
+uv run python scripts/dev_api.py
+npm --prefix web run dev
+```
+
+`scripts/dev_api.py` runs the real recon, Docker sandbox, oracles and verifier;
+only the model is a recording, so no LLM key is needed. It binds to 127.0.0.1
+only. `--state` picks the state the UI shows: `patched` (default),
+`patch-rejected`, `no-sandbox`, `budget-used-up`, `host-busy`. The Vite dev
+server already proxies `/api` to port 8080.
+
+Re-record the API answers used by the web tests after a contract change:
+
+```bash
+uv run python scripts/record_responses.py
+```
+
+It writes one file per state to `web/src/test/responses/`, each naming the
+commit and the command that produced it.
+
 ## Commits and releases
 
 - Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org):

@@ -1,0 +1,74 @@
+{
+  "commit": "113f0edf9dac05224af0d997073c1d9242cdc75f",
+  "command": "uv run python scripts/record_responses.py --state host-busy",
+  "response": {
+    "scan_id": "prebaked-idor-invoice",
+    "status": "COMPLETED",
+    "execution_mode": null,
+    "verdict": "PATCHED_VERIFIED",
+    "degraded_reason": null,
+    "stages": [
+      {
+        "stage": "recon",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      },
+      {
+        "stage": "attack",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      },
+      {
+        "stage": "remediation",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      },
+      {
+        "stage": "verification",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      },
+      {
+        "stage": "ledger",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      }
+    ],
+    "static_result": null,
+    "impact_card": null,
+    "unified_diff": "--- a/app.py\n+++ b/app.py\n",
+    "oracle_result": {
+      "boot_ok": true,
+      "health_status": 200,
+      "exploit_blocked": true,
+      "canary_leaked": false,
+      "smoke_tests_passed": true,
+      "promoted_smoke_count": 0,
+      "failure_reason": null
+    },
+    "run_digest": null,
+    "transcripts": [],
+    "unresolved_sinks": [],
+    "review_reason": "replay: a stored result is shown because the scan host is at surge concurrency"
+  }
+}
