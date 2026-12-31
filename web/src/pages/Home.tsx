@@ -253,9 +253,9 @@ const BENCHMARK: readonly {
   number: string;
   label: string;
 }[] = [
-  { picture: "caught", number: "34 of 40", label: "leaking runs were caught" },
+  { picture: "caught", number: "40 of 40", label: "leaking runs were caught" },
   { picture: "flagged", number: "0 of 30", label: "safe runs were wrongly flagged" },
-  { picture: "fixed", number: "9 of 40", label: "leaks got a fix that passed every test" },
+  { picture: "fixed", number: "39 of 40", label: "leaks got a fix that passed every test" },
 ];
 
 function SectionTitle({
