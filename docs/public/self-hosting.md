@@ -233,101 +233,13 @@ stderr names the runners that were not used and why, for example
 `raksa gate: sandbox LIVE_DOCKER_SANDBOX not used: ...`. A successful run
 reports `Execution mode: LIVE_DAYTONA_SANDBOX`.
 
-## The public demo on Cloudflare Containers
+## The public demo on Azure Container Apps
 
-Judges open a public URL without an account, so the demo runs on a Cloudflare
-Worker with one Container behind it. The Worker (`deploy/cloudflare/worker.js`)
-and `wrangler.jsonc` build the `./Dockerfile` image, start one `basic` container
-instance on demand, and proxy HTTP requests to it. The single Durable Object
-named `demo` owns the container, so every visitor shares one API process and
-its in-memory rate-limit counters.
-
-Cloudflare Containers requires the Workers Paid plan. Checked against vendor
-documentation on 2026-12-28:
-
-| Item | Value | Source (checked) |
-| --- | --- | --- |
-| Plan | Workers Paid, $5 USD per month | [workers/platform/pricing](https://developers.cloudflare.com/workers/platform/pricing/) (2026-12-28) |
-| Included usage | 25 GiB-hours memory, 375 vCPU-minutes and 200 GB-hours disk per month; extra use is billed per 10ms | [containers/platform/pricing](https://developers.cloudflare.com/containers/platform/pricing/) (2026-12-28) |
-| Instance type | `basic`: 1/4 vCPU, 1 GiB memory, 4 GB disk | [containers/platform/limits](https://developers.cloudflare.com/containers/platform/limits/) (2026-12-28) |
-| Cold start | Often 1-3 seconds, depending on image size and code execution | [containers/faq](https://developers.cloudflare.com/containers/faq/) (2026-12-28) |
-| Disk | Ephemeral: a restart starts with a fresh disk from the image | [containers/faq](https://developers.cloudflare.com/containers/faq/) (2026-12-28) |
-
-The Worker sets the container inactivity timeout to two minutes, so the
-container stops when idle and the next request starts it again.
-
-### Environment on the demo
-
-`wrangler.jsonc` sets these two variables on the Worker:
-
-```bash
-RAKSA_PUBLIC_DEMO=true
-RAKSA_LEDGER_EPHEMERAL=true
-```
-
-The deploy job passes the rest to the Worker as secrets, from repository
-variables and secrets:
-
-```bash
-DAYTONA_API_KEY=<your Daytona key>
-RAKSA_LLM_BASE_URL=https://openrouter.ai/api/v1
-RAKSA_LLM_API_KEY=<your OpenRouter key>
-RAKSA_LLM_MODEL=<a model id OpenRouter lists>
-RAKSA_FALLBACK_MODEL=<a model to try when the primary fails>
-```
-
-`RAKSA_PUBLIC_DEMO=true` removes Docker from the runner candidates: the public
-demo never runs pasted code on the API host, and the demo limits apply.
-`RAKSA_LEDGER_EPHEMERAL=true` keeps the ledger in a temporary directory because
-the container disk is ephemeral, so `GET /api/v1/health` reports
-`"ledger": "ephemeral"` along with `"execution_modes"`. Unknown scan ids keep
-the plain 404 of [#66](https://github.com/maziazi-labs/raksa/issues/66).
-
-The Worker overwrites `X-Forwarded-For` with the visitor address from
-`CF-Connecting-IP`, so a visitor cannot pick its own rate-limit bucket. The API
-reads `X-Forwarded-For` only from a peer in `RAKSA_TRUSTED_PROXY_CIDRS`
-(`127.0.0.0/8,::1/128` by default) and uses only its last entry, so a proxy
-must overwrite the header rather than pass a client's value through. The Worker
-reaches the container from the container's private network, so the hosted demo
-needs `RAKSA_TRUSTED_PROXY_CIDRS=10.0.0.0/8`; with the loopback default and no
-override, every visitor shares one hourly bucket. A self-hosted API behind a
-reverse proxy needs the same setting for the proxy's address range.
-
-### Deploys and live checks
-
-The `deploy` job of [`.github/workflows/pipeline.yml`](../../.github/workflows/pipeline.yml)
-runs only when `needs.versioning.outputs.tag_name` is not empty, so the demo
-deploys only for a tagged release and never on a pull request. It builds the
-`./Dockerfile` image with Wrangler, uploads the Worker and its secrets, runs
-`wrangler deploy`, and then retries `GET /api/v1/health` on `vars.DEMO_URL`
-until it answers. A `workflow_dispatch` input `run-live` runs
-`uv run pytest tests/sandbox -m live` with the `DAYTONA_API_KEY` secret to check
-the real Daytona runner on demand. The `image` job still publishes the
-container image to GHCR on every merge to main.
-
-### Owner actions
-
-The owner sets the repository variable `DEMO_URL`, configures `DAYTONA_API_KEY`,
-`RAKSA_LLM_API_KEY`, `RAKSA_LLM_BASE_URL`, `RAKSA_LLM_MODEL` and
-`RAKSA_FALLBACK_MODEL` on the host, and sets a spending limit at the LLM
-provider. When deploying through the Cloudflare workflow in
-`.github/workflows/pipeline.yml`, also enable the Workers Paid plan and set
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. After the first deploy,
-build the Daytona snapshot for the released version with
-`uv run --env-file .env python -m raksa_core.sandbox.daytona_template`.
-Daytona runs on free credits only; the global daily budget of
-[#69](https://github.com/maziazi-labs/raksa/issues/69) (`DAILY_SCAN_BUDGET = 100`
-in `api/limits.py`) limits daily spend before the URL is shared.
-
-### Keep-alive, health monitoring and judging window
-
-Judging is asynchronous from **2027-01-01 to 2027-01-08** (there are no fixed
-judging slots where the owner opens the URL beforehand), so the demo must stay
-reachable for the full eight-day window (192 hours).
-
-The live judging instance runs on Azure Container Apps under Azure for Students
-in `indonesiacentral` (Jakarta, chosen because Google's Gemini API rejects
-requests from `eastasia` / Hong Kong):
+Judges open a public URL without an account, so the demo runs as one Azure
+Container Apps replica, `raksa-demo-id`, in `indonesiacentral` (Jakarta, under
+Azure for Students, chosen because Google's Gemini API rejects requests from
+`eastasia` / Hong Kong). Every visitor shares one API process and its in-memory
+rate-limit counters.
 
 - **URL:** `https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io`
 - **Keep-alive:** `raksa-demo-id` runs with `minReplicas: 1` and `maxReplicas: 1`
@@ -345,9 +257,68 @@ requests from `eastasia` / Hong Kong):
 - **End date:** **2027-01-08** (after asynchronous judging closes). On
   2027-01-09, disable `raksa-demo-health-check` and `raksa-demo-health-down`,
   and scale `raksa-demo-id` back to `minReplicas: 0`.
-- **CI note:** `.github/workflows/pipeline.yml` still contains the Cloudflare
-  Containers `deploy` job described above; the Azure Container Apps deployment
-  is managed separately until CI is switched.
+
+### Environment on the demo
+
+The container runs with these variables:
+
+```bash
+RAKSA_PUBLIC_DEMO=true
+RAKSA_TRUSTED_PROXY_CIDRS=192.168.0.0/16,10.0.0.0/8,100.64.0.0/10
+RAKSA_LEDGER_PATH=/tmp/raksa/ledger.sqlite3
+```
+
+The owner sets the rest as Container Apps secrets:
+
+```bash
+DAYTONA_API_KEY=<your Daytona key>
+RAKSA_LLM_BASE_URL=https://openrouter.ai/api/v1
+RAKSA_LLM_API_KEY=<your OpenRouter key>
+RAKSA_LLM_MODEL=<a model id OpenRouter lists>
+RAKSA_FALLBACK_MODEL=<a model to try when the primary fails>
+```
+
+`RAKSA_PUBLIC_DEMO=true` removes Docker from the runner candidates: the public
+demo never runs pasted code on the API host, and the demo limits apply.
+`GET /api/v1/health` reports `"ledger"` and `"execution_modes"`. Unknown scan
+ids keep the plain 404 of [#66](https://github.com/maziazi-labs/raksa/issues/66).
+
+The API reads `X-Forwarded-For` only from a peer in `RAKSA_TRUSTED_PROXY_CIDRS`
+(`127.0.0.0/8,::1/128` by default) and uses only its last entry, so a proxy must
+overwrite the header rather than pass a client's value through. The hosted demo
+trusts the Azure Container Apps ingress ranges listed above; with the loopback
+default and no override, every visitor shares one hourly bucket. A self-hosted
+API behind a reverse proxy needs the same setting for the proxy's address
+range.
+
+### Deploys and live checks
+
+The Azure Container Apps deployment is managed outside this repository's CI.
+The `deploy` job in [`.github/workflows/pipeline.yml`](../../.github/workflows/pipeline.yml)
+is disabled with a constant-false `if:`, so tagging a release cannot deploy.
+A `workflow_dispatch` input `run-live` runs
+`uv run pytest tests/sandbox -m live` with the `DAYTONA_API_KEY` secret to check
+the real Daytona runner on demand. The `image` job still publishes the
+container image to GHCR on every merge to main.
+
+### Owner actions
+
+The owner configures `DAYTONA_API_KEY`, `RAKSA_LLM_API_KEY`, `RAKSA_LLM_BASE_URL`,
+`RAKSA_LLM_MODEL` and `RAKSA_FALLBACK_MODEL` on the Container App, and sets a
+spending limit at the LLM provider. After the first deploy, build the Daytona
+snapshot for the released version with
+`uv run --env-file .env python -m raksa_core.sandbox.daytona_template`.
+Daytona runs on free credits only; the global daily budget of
+[#69](https://github.com/maziazi-labs/raksa/issues/69) (`DAILY_SCAN_BUDGET = 100`
+in `api/limits.py`) limits daily spend before the URL is shared.
+
+### Judging window
+
+Judging is asynchronous from **2027-01-01 to 2027-01-08** (there are no fixed
+judging slots where the owner opens the URL beforehand), so the demo must stay
+reachable for the full eight-day window (192 hours). The URL, keep-alive
+settings, health monitor and end date are listed under
+[The public demo on Azure Container Apps](#the-public-demo-on-azure-container-apps).
 
 ### Post-deploy warm-up for fixture replays
 
