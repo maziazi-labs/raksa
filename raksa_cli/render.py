@@ -97,6 +97,18 @@ _HEADLINE: dict[str, str] = {  # nosec B105
     "ERROR_DEGRADED": "ERROR_DEGRADED: the checks did not finish. This is not a pass.",
 }
 
+# Green is reserved for the only exit-0 verdict. A verified patch still blocks
+# (exit 1) until a human applies it, so it gets an Amber Action Required badge.
+_BADGE: dict[str, str] = {  # nosec B105: a verdict badge is not a password.
+    "PASS_NO_EXPLOIT_CONFIRMED": "GREEN — Pass (exit 0)",
+    "BLOCKED_EXPLOIT_CONFIRMED": "RED — Blocked (exit 1) — Exploit Confirmed",
+    "PATCHED_VERIFIED": (
+        "AMBER — Action Required — Blocked (exit 1) — Verified Patch Ready to Apply"
+    ),
+    "NEEDS_HUMAN_REVIEW": "AMBER — Action Required — Blocked (exit 1) — Needs Human Review",
+    "ERROR_DEGRADED": "ORANGE — Degraded (exit 2) — Checks Did Not Finish",
+}
+
 
 def plain(text: str) -> str:
     """Text that is safe to print: control characters become a visible mark."""
@@ -120,6 +132,9 @@ def render_gate(scan: ScanResponse, *, redactor: Redactor) -> str:
     """
     scan = ScanResponse.model_validate(redactor.redact_value(scan.model_dump()))
     lines = [_HEADLINE.get(scan.verdict or "", "NO VERDICT: the run failed. This is not a pass.")]
+    badge = _BADGE.get(scan.verdict or "")
+    if badge is not None:
+        lines.insert(0, badge)
     if scan.degraded_reason:
         lines.append(f"Reason: {scan.degraded_reason}")
     if scan.review_reason:
