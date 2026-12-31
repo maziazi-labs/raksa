@@ -8,6 +8,7 @@ import { API_BASE } from "../api/client";
 import type { ScanResponse, SinkInfo } from "../api/schema";
 import { DiffView } from "../components/DiffView";
 import { HttpProof } from "../components/HttpProof";
+import { Notice } from "../components/Notice";
 import { VerdictBanner, leakProven } from "../components/VerdictBanner";
 import { TracePanel } from "./TracePanel";
 
@@ -97,10 +98,7 @@ export function VerdictPanel({
   return (
     <section aria-label="Verdict" className="space-y-4">
       {storedResult && (
-        <div role="status" className="rounded-sm border border-ash-field bg-ash-field p-4 text-ink">
-          <h3 className="font-semibold">Stored result</h3>
-          <p className="mt-1 text-sm leading-5">{scan.review_reason}</p>
-        </div>
+        <Notice kind="stored-result" body={scan.review_reason ?? ""} />
       )}
 
       <VerdictBanner scan={scan} />

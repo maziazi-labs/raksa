@@ -1,12 +1,11 @@
 @import "tailwindcss";
 
-/* Old panels still use `dark:` utilities until the playground rewrite removes them. */
-@custom-variant dark (&:where(.dark, .dark *));
-
 /* Raksa design tokens, 2026-12-31. Dark only: neutral gray, with three dyes and one yellow.
    Names say what a color means, not what it looks like.
-   Tailwind 4: `@theme` turns each into bg-*, text-*, border-* and fill-* utilities. */
+   Tailwind 4: `@theme` turns each into bg-*, text-*, border-* and fill-* utilities.
+   `--color-*: initial` removes the default palette, so an old color cannot compile. */
 @theme {
+  --color-*: initial;
   /* Surfaces: pure gray, no tint */
   --color-surface: #1e1e1e;
   --color-sunken: #161616;
@@ -46,7 +45,7 @@
 
 /* Focus ring for keyboard navigation (WCAG 2.4.11 / 2.4.13). */
 :where(a, button, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid #93c5fd;
+  outline: 3px solid var(--color-intact);
   outline-offset: 2px;
 }
 

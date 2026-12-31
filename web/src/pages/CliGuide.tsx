@@ -173,7 +173,7 @@ export function CliGuide() {
             <TerminalFallback message={error} readmeUrl={readmeUrl} />
           )}
           <p className={NOTE}>
-            Do not run &quot;uvx raksa&quot; on its own. The name raksa on PyPI belongs to another
+            Do not run the bare raksa name from PyPI on its own. It belongs to another
             project. Use the GitHub address shown above.
           </p>
           <div className={NAV}>
