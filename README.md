@@ -54,13 +54,21 @@
 <div align="center">
 
 <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io/#/playground">
-  <img src="docs/public/assets/dashboard.png" alt="Raksa dashboard" width="90%" />
+  <img src="docs/public/assets/dashboard.png" alt="Raksa Playground — Exploit proven, verified patch ready" width="92%" />
 </a>
 
 <br />
 <sub><b>30-Second Public Demo (Zero login · Zero API key · Incognito-ready):</b> <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io">https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io</a></sub>
 
 </div>
+
+<details>
+<summary><b>Inspect full Playground result</b> (post-patch <code>404 Blocked</code> proof, verified unified diff, trace timeline &amp; CLI card)</summary>
+<br />
+<div align="center">
+  <img src="docs/public/assets/playground-full.png" alt="Raksa Playground full scan result with verified diff and trace" width="92%" />
+</div>
+</details>
 
 ### Three Proof Moments (What to Try in 30 Seconds)
 
