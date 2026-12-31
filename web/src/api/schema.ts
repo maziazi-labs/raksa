@@ -16,6 +16,45 @@ export interface BanditFinding {
   message: string;
 }
 
+/** DocGroup */
+export interface DocGroup {
+  /** Title */
+  title: string;
+  /** Pages */
+  pages: DocLink[];
+}
+
+/** DocLink */
+export interface DocLink {
+  /** Title */
+  title: string;
+  /** Path */
+  path: string;
+}
+
+/** DocPage */
+export interface DocPage {
+  /** Title */
+  title: string;
+  /** Description */
+  description: string;
+  /** Markdown */
+  markdown: string;
+  /** Source */
+  source: "github" | "cache";
+  /**
+   * Fetched At
+   * @format date-time
+   */
+  fetched_at: string;
+}
+
+/** DocsMenu */
+export interface DocsMenu {
+  /** Groups */
+  groups: DocGroup[];
+}
+
 /** DualOracleResult */
 export interface DualOracleResult {
   /** Boot Ok */
