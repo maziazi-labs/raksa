@@ -277,8 +277,9 @@ jobs:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
 
   # Every merge to main publishes `sha-<commit>` and `latest`, and the commit
-  # that merges a Release PR also gets its version tag. A tagged release
-  # deploys the public demo to Cloudflare Containers; see the deploy job.
+  # that merges a Release PR also gets its version tag. The public demo deploys
+  # to Azure Container Apps (`raksa-demo-id`, `indonesiacentral`), documented in
+  # docs/public/self-hosting.md; the Cloudflare `deploy` job below is disabled.
   image:
     needs: [versioning]
     permissions:
@@ -289,13 +290,13 @@ jobs:
       use-self-hosted: ${{ vars.USE_SELF_HOSTED_RUNNER != 'false' }}
       version-tag: ${{ needs.versioning.outputs.tag_name }}
 
-  # Deploys the public demo to Cloudflare Containers only for a tagged release,
-  # never on a pull request. Wrangler builds the ./Dockerfile image, uploads the
-  # Worker, and writes the container environment from the repository variables
-  # and secrets. The Worker passes them to the container when it starts it.
+  # Disabled before v1.0.0: the public demo deploys to Azure Container Apps
+  # (`raksa-demo-id`, `indonesiacentral`), documented in
+  # docs/public/self-hosting.md. The job is kept with a constant-false condition
+  # so tagging a release cannot run `wrangler deploy` to Cloudflare Containers.
   deploy:
     needs: [versioning]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.versioning.outputs.tag_name != ''
+    if: false && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.versioning.outputs.tag_name != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
