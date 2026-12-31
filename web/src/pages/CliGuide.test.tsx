@@ -5,7 +5,7 @@ import { README_URL } from "../api/useVersion";
 import { CliGuide } from "./CliGuide";
 
 const GIT = "git+https://github.com/maziazi-labs/raksa.git@v1.0.0";
-const GATE = "raksa[gate] @ git+https://github.com/maziazi-labs/raksa.git@v1.0.0";
+const GATE = "raksa[gate,api] @ git+https://github.com/maziazi-labs/raksa.git@v1.0.0";
 
 const EXPECTED_COPIES = [
   [

@@ -128,7 +128,7 @@ export function CliGuide() {
       ? null
       : [
           "export RAKSA_LLM_API_KEY=...  RAKSA_LLM_MODEL=...",
-          `uvx --from "raksa[gate] @ git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa gate .`,
+          `uvx --from "raksa[gate,api] @ git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa gate .`,
         ];
 
   const applyCommands =
@@ -136,7 +136,7 @@ export function CliGuide() {
       ? null
       : [
           'git init && git add . && git commit -m "vulnerable sample"',
-          `uvx --from "raksa[gate] @ git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa gate . --apply`,
+          `uvx --from "raksa[gate,api] @ git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa gate . --apply`,
           "git diff",
           `uvx --from "git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa check .`,
         ];
@@ -280,10 +280,10 @@ if item is None:
               {gateCommands.map((command) => (
                 <CommandLine key={command}>{command}</CommandLine>
               ))}
-              <OutputText>{`raksa gate: recon: completed (6 ms) - 2 routes, 1 sinks
-raksa gate: attack: completed (3413 ms) - 1 round(s), 1 attacks and 5 variants sent, 2 captured a canary, 2 benign requests promoted
-raksa gate: remediation: completed (11 ms) - attempt 1
-raksa gate: verification: completed (2987 ms) - attempt 1
+              <OutputText>{`raksa gate: recon: completed (7 ms) - 2 routes, 1 sinks
+raksa gate: attack: completed (3612 ms) - 1 round(s), 1 attacks and 5 variants sent, 2 captured a canary, 2 benign requests promoted
+raksa gate: remediation: completed (15 ms) - attempt 1
+raksa gate: verification: completed (2785 ms) - attempt 1
 raksa gate: ledger: completed`}</OutputText>
               <OutputText tone="intact">
                 PATCHED_VERIFIED: an exploit was confirmed and the patch below stops it.
