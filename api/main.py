@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.docs import create_docs_router
 from api.export import create_export_router
 from api.fixtures import create_fixtures_router
 from api.limits import (
@@ -76,6 +77,7 @@ def create_app(
     app.include_router(router)
     app.include_router(create_fixtures_router())
     app.include_router(create_export_router())
+    app.include_router(create_docs_router())
 
     @app.get("/api/v1/health")
     async def health() -> dict[str, str | dict[str, str]]:
