@@ -55,6 +55,24 @@ STAGE_SHARES: Final[Mapping[StageName, float]] = {
 #: stages own together.
 PATCH_PHASE_SHARE: Final = STAGE_SHARES["remediation"] + STAGE_SHARES["verification"]
 
+#: The most time the ledger stage keeps for itself, whatever the timeout.
+#:
+#: The ledger is a local write, so a short scan still fits it: a share of the
+#: remaining time gave it 0.10 s of a 2.0 s tail, which is not enough.
+LEDGER_RESERVE_MAX_SECONDS: Final = 2.0
+
+#: The share of one attempt window that the remediation stage may use.
+#:
+#: The verification runs after the remediation inside the same window, so the
+#: remediation is capped to leave the verification its own call.
+REMEDIATION_ATTEMPT_SHARE: Final = 0.40
+
+#: The shortest window that is still worth starting a patch attempt with.
+#:
+#: A fresh sandbox boot takes 6 to 10 s, so a window below this floor is spent
+#: before the attempt can verify anything.
+MIN_ATTEMPT_SECONDS_FLOOR: Final = 10.0
+
 #: The number of consecutive provider errors that ends a scan.
 MAX_CONSECUTIVE_PROVIDER_ERRORS: Final = 3
 
@@ -62,8 +80,11 @@ MAX_CONSECUTIVE_PROVIDER_ERRORS: Final = 3
 Clock = Callable[[], float]
 
 __all__ = [
+    "LEDGER_RESERVE_MAX_SECONDS",
     "MAX_CONSECUTIVE_PROVIDER_ERRORS",
+    "MIN_ATTEMPT_SECONDS_FLOOR",
     "PATCH_PHASE_SHARE",
+    "REMEDIATION_ATTEMPT_SHARE",
     "STAGE_SHARES",
     "Clock",
     "LLMCallLimitError",
@@ -148,6 +169,7 @@ class ScanBudget:
         self._provider_errors = 0
         self._patch_attempts = 0
         self._attempt_window: float | None = None
+        self._attempt_started_at: float | None = None
 
     @classmethod
     def from_settings(
@@ -195,20 +217,36 @@ class ScanBudget:
     def stage_allotment(self, stage: StageName) -> float:
         """The seconds the stage may use, a share of the remaining time.
 
-        The patch stages split the window of the patch attempt they belong to,
-        so that the attempts do not eat each other's time: over the planned
-        attempts each of them still owns its share of the time the patch phase
-        started with.
+        The patch stages run inside a patch attempt, so they share the window
+        of that attempt instead of the time of the whole scan: the remediation
+        takes a capped share of the window and the verification keeps what is
+        left of it, so a slow patch call never starves the verification call.
+
+        The ledger stage keeps a fixed reserve, so its local write fits even
+        when the scan is almost out of time.
 
         No stage may be given more time than the scan has left, so the
         allotment of every stage ends at the deadline of the scan.
         """
-        share = STAGE_SHARES[stage]
-        if stage in ("remediation", "verification") and self._attempt_window is not None:
-            allotted = share / PATCH_PHASE_SHARE * self._attempt_window
-        else:
-            allotted = share * self.remaining_seconds
-        return min(allotted, self.remaining_seconds)
+        remaining = self.remaining_seconds
+        if remaining <= 0:
+            return 0.0
+        if stage == "ledger":
+            reserve = max(self._ledger_reserve_seconds(), STAGE_SHARES["ledger"] * remaining)
+            return min(remaining, reserve)
+        if (
+            stage in ("remediation", "verification")
+            and self._attempt_window is not None
+            and self._attempt_started_at is not None
+        ):
+            attempt_left = max(
+                0.0, (self._attempt_started_at + self._attempt_window) - self._clock()
+            )
+            usable = min(attempt_left, max(0.0, remaining - self._ledger_reserve_seconds()))
+            if stage == "remediation":
+                return min(usable, self._attempt_window * REMEDIATION_ATTEMPT_SHARE)
+            return usable
+        return min(STAGE_SHARES[stage] * remaining, remaining)
 
     def stage_deadline(self, stage: StageName) -> float:
         """The monotonic time the stage must be finished by.
@@ -275,11 +313,11 @@ class ScanBudget:
     def attempt_window_seconds(self) -> float:
         """The seconds one patch attempt may use.
 
-        The window is reserved when the first attempt starts: the patch phase
-        owns a share of the time that was left then, split over the attempts
-        the scan planned. Reserving it up front is what keeps two attempts with
-        one fresh sandbox each from fitting by accident: the second attempt
-        knows how much time it needs before it starts.
+        The window is taken when the attempt starts: it owns every second that
+        is left after the ledger reserve, split over the attempts the scan can
+        still afford. Reserving it per attempt is what keeps two attempts with
+        one fresh sandbox each from fitting by accident: the attempt knows how
+        much time it needs before it starts.
         """
         if self._attempt_window is None:
             return 0.0
@@ -289,7 +327,7 @@ class ScanBudget:
         """Tell whether another patch attempt fits in the time that is left.
 
         False once the scan used every attempt it was allowed, or once the time
-        that is left no longer covers the window of one attempt plus the share
+        that is left no longer covers the floor of one attempt plus the reserve
         the ledger stage keeps for itself. This is the point where no further
         retry starts.
         """
@@ -297,8 +335,9 @@ class ScanBudget:
             return False
         if self.remaining_seconds <= 0:
             return False
-        window = self.attempt_window_seconds or self._planned_attempt_window()
-        return self.remaining_seconds >= window + self._ledger_reserve_seconds()
+        return self.remaining_seconds >= (
+            self._min_attempt_seconds() + self._ledger_reserve_seconds()
+        )
 
     def _ledger_reserve_seconds(self) -> float:
         """The time kept aside for the ledger stage.
@@ -306,16 +345,33 @@ class ScanBudget:
         The ledger writes the record of the run for every outcome, so a patch
         attempt may never use the time the ledger needs.
         """
-        return STAGE_SHARES["ledger"] * self.remaining_seconds
+        return min(LEDGER_RESERVE_MAX_SECONDS, STAGE_SHARES["ledger"] * self._timeout_seconds)
+
+    def _min_attempt_seconds(self) -> float:
+        """The shortest window that is still worth starting an attempt with."""
+        return min(MIN_ATTEMPT_SECONDS_FLOOR, 0.20 * self._timeout_seconds)
 
     def _planned_attempt_window(self) -> float:
-        """The window an attempt would get if it started now."""
-        if self._max_patch_attempts <= 0:
+        """The window an attempt would get if it started now.
+
+        The pool is every second that is left after the ledger reserve, split
+        over the attempts the scan can still afford: a late attempt owns the
+        whole pool instead of being split into windows that fall below the
+        floor before the attempt can verify anything.
+        """
+        rem_attempts = self.patch_attempts_left
+        if rem_attempts <= 0:
             return 0.0
-        return self.remaining_seconds * PATCH_PHASE_SHARE / self._max_patch_attempts
+        patch_pool = max(0.0, self.remaining_seconds - self._ledger_reserve_seconds())
+        viable_attempts = min(rem_attempts, max(1, int(patch_pool // self._min_attempt_seconds())))
+        return patch_pool / viable_attempts
 
     def record_patch_attempt(self) -> int:
         """Start a patch attempt and return its number, counting from one.
+
+        The window and the start time of the attempt are taken from the time
+        that is left before the attempt is counted, so the attempt owns the
+        time it was planned with.
 
         Raises `ScanTimeoutError` when the attempt does not fit in the time
         that is left, and `ScanBudgetError` when the scan used every attempt.
@@ -327,8 +383,8 @@ class ScanBudget:
             )
         if not self.can_start_patch_attempt():
             raise ScanTimeoutError("the time that is left is too short for another patch attempt")
-        if self._attempt_window is None:
-            self._attempt_window = self._planned_attempt_window()
+        self._attempt_window = self._planned_attempt_window()
+        self._attempt_started_at = self._clock()
         self._patch_attempts += 1
         return self._patch_attempts
 

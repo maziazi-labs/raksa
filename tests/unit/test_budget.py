@@ -5,8 +5,11 @@ from __future__ import annotations
 import pytest
 
 from raksa_core.budget import (
+    LEDGER_RESERVE_MAX_SECONDS,
     MAX_CONSECUTIVE_PROVIDER_ERRORS,
+    MIN_ATTEMPT_SECONDS_FLOOR,
     PATCH_PHASE_SHARE,
+    REMEDIATION_ATTEMPT_SHARE,
     STAGE_SHARES,
     LLMCallLimitError,
     LLMProviderError,
@@ -147,6 +150,7 @@ def test_every_stage_gets_a_share_of_the_remaining_time() -> None:
 
 def test_the_stages_own_the_whole_budget() -> None:
     assert sum(STAGE_SHARES.values()) == pytest.approx(1.0)
+    assert pytest.approx(0.50) == PATCH_PHASE_SHARE
 
 
 def test_a_stage_has_its_own_deadline() -> None:
@@ -206,19 +210,24 @@ def test_two_patch_attempts_with_a_fresh_sandbox_each_are_reserved() -> None:
     budget.record_patch_attempt()
     window = budget.attempt_window_seconds
 
-    assert window == pytest.approx(PATCH_PHASE_SHARE * TIMEOUT / MAX_ATTEMPTS)
-    # Each attempt splits its own window between the two patch stages.
-    assert budget.stage_allotment("remediation") + budget.stage_allotment("verification") == (
-        pytest.approx(window)
+    # The pool is the whole scan minus the ledger reserve, split over the
+    # attempts the scan planned.
+    assert window == pytest.approx((TIMEOUT - LEDGER_RESERVE_MAX_SECONDS) / MAX_ATTEMPTS)
+    # The remediation is capped to its share of the window, so the verification
+    # keeps the rest of the attempt for its own sandbox and call.
+    assert budget.stage_allotment("remediation") == pytest.approx(
+        window * REMEDIATION_ATTEMPT_SHARE
     )
-    # Over the planned attempts each stage still owns its share of the time
-    # the patch phase started with.
-    assert 2 * budget.stage_allotment("remediation") == pytest.approx(
-        STAGE_SHARES["remediation"] * TIMEOUT
-    )
-    assert 2 * budget.stage_allotment("verification") == pytest.approx(
-        STAGE_SHARES["verification"] * TIMEOUT
-    )
+    assert budget.stage_allotment("verification") == pytest.approx(window)
+
+
+def test_the_attempt_window_is_zero_before_the_first_attempt_starts() -> None:
+    budget = _budget(FakeClock())
+
+    assert budget.attempt_window_seconds == 0.0
+
+    budget.record_patch_attempt()
+    assert budget.attempt_window_seconds > 0
 
 
 def test_no_further_retry_starts_when_the_time_is_too_short() -> None:
@@ -233,7 +242,7 @@ def test_no_further_retry_starts_when_the_time_is_too_short() -> None:
 
     # The attempt overran its window: the time that is left is now shorter
     # than one attempt needs, so no further retry starts.
-    clock.advance(TIMEOUT - budget.attempt_window_seconds - budget.attempt_window_seconds / 2)
+    clock.advance(20)
     assert 0 < budget.remaining_seconds < budget.attempt_window_seconds
     assert not budget.can_start_patch_attempt()
 
@@ -246,14 +255,86 @@ def test_a_patch_attempt_never_eats_the_time_the_ledger_needs() -> None:
     budget = _budget(clock)
 
     budget.record_patch_attempt()
-    window = budget.attempt_window_seconds
-    # The time that is left still covers the window of one attempt, but not
-    # the window plus the share the ledger keeps for itself.
-    clock.advance(TIMEOUT - window - 0.5)
+    # The time that is left still covers the floor of one attempt, but not the
+    # floor plus the reserve the ledger keeps for itself.
+    clock.advance(TIMEOUT - MIN_ATTEMPT_SECONDS_FLOOR - 1.5)
 
-    assert budget.remaining_seconds >= window
+    assert budget.remaining_seconds >= MIN_ATTEMPT_SECONDS_FLOOR
     assert not budget.can_start_patch_attempt()
     assert budget.stage_allotment("ledger") > 0
+
+
+def test_the_patch_window_of_a_sixty_second_scan_fits_a_sandbox_boot() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    clock.advance(17)
+    budget.record_patch_attempt()
+
+    # 43 s left, 2 s kept for the ledger: the pool of 41 s over two attempts.
+    assert budget.attempt_window_seconds == pytest.approx(20.5)
+    assert budget.stage_allotment("remediation") == pytest.approx(8.2)
+
+    clock.advance(4.0)  # the remediation call
+    assert budget.stage_allotment("verification") == pytest.approx(16.5)
+
+
+def test_the_patch_window_of_a_hundred_and_twenty_second_scan_fits_a_live_run() -> None:
+    clock = FakeClock()
+    budget = _budget(clock, timeout_seconds=120)
+
+    clock.advance(17)
+    budget.record_patch_attempt()
+
+    # 103 s left, 2 s kept for the ledger: the pool of 101 s over two attempts.
+    assert budget.attempt_window_seconds == pytest.approx(50.5)
+
+
+def test_an_early_attempt_hands_the_whole_pool_to_the_next_attempt() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    budget.record_patch_attempt()
+    clock.advance(27)  # the first attempt finished early
+    budget.record_patch_attempt()
+
+    # 33 s left, 2 s kept for the ledger, and the last attempt owns all of it.
+    assert budget.attempt_window_seconds == pytest.approx(31.0)
+
+
+def test_a_late_attempt_is_not_split_below_the_floor() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    clock.advance(45)
+    budget.record_patch_attempt()
+
+    # 15 s left, 2 s kept for the ledger: 13 s cannot fund two 10 s attempts.
+    assert budget.attempt_window_seconds == pytest.approx(13.0)
+
+
+def test_the_attempts_fit_the_pool_without_a_doomed_window() -> None:
+    clock = FakeClock()
+    budget = _budget(clock, max_patch_attempts=3)
+
+    clock.advance(34)
+    budget.record_patch_attempt()
+
+    # 26 s left, 2 s kept for the ledger: the pool of 24 s funds two 12 s
+    # attempts, not three 8 s windows below the floor.
+    assert budget.attempt_window_seconds == pytest.approx(12.0)
+
+
+def test_a_two_second_tail_refuses_another_attempt_and_keeps_the_ledger_time() -> None:
+    clock = FakeClock()
+    budget = _budget(clock)
+
+    clock.advance(TIMEOUT - 2.0)
+
+    with pytest.raises(ScanTimeoutError):
+        budget.record_patch_attempt()
+
+    assert budget.stage_allotment("ledger") == pytest.approx(2.0)
 
 
 def test_the_scan_stops_after_the_allowed_patch_attempts() -> None:
