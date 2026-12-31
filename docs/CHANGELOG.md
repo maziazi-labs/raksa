@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.4](https://github.com/maziazi-labs/raksa/compare/v0.9.3...v0.9.4) (2026-12-31)
+
+
+### Documentation
+
+* **public:** replace Cloudflare Containers demo docs with Azure Container Apps ([#280](https://github.com/maziazi-labs/raksa/issues/280)) ([13cfdde](https://github.com/maziazi-labs/raksa/commit/13cfddec96c6fd9364059500e82281fe48ce8d01))
+* **readme:** add 30-Second Judge Quick Start and What We Measured table at top of README.md ([#283](https://github.com/maziazi-labs/raksa/issues/283)) ([58908ad](https://github.com/maziazi-labs/raksa/commit/58908adb3cffbf92f6aaafbd80ae42b8bd4e486c))
+
 ## [0.9.3](https://github.com/maziazi-labs/raksa/compare/v0.9.2...v0.9.3) (2026-12-31)
 
 
