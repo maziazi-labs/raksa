@@ -3,8 +3,18 @@ import { useEffect, useRef } from "react";
 
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
+import { ActionGuide } from "./pages/ActionGuide";
+import { CliGuide } from "./pages/CliGuide";
+import { McpGuide } from "./pages/McpGuide";
 import { Playground } from "./pages/Playground";
-import { useHashRoute } from "./router";
+import { useHashRoute, type RouteId } from "./router";
+
+function routePage(id: RouteId) {
+  if (id === "cli") return <CliGuide />;
+  if (id === "mcp") return <McpGuide />;
+  if (id === "action") return <ActionGuide />;
+  return <Playground />;
+}
 
 export function App() {
   const route = useHashRoute();
@@ -38,7 +48,7 @@ export function App() {
         tabIndex={-1}
         className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6"
       >
-        <Playground />
+        {routePage(route.id)}
       </main>
       <Footer />
     </div>

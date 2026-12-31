@@ -100,6 +100,9 @@ test("renders the header with links only to pages that exist", async () => {
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual([
     "Home",
     "Playground",
+    "CLI",
+    "MCP",
+    "GitHub Action",
   ]);
 });
 
@@ -143,6 +146,29 @@ test("shows the playground at both #/ and #/playground", async () => {
   });
   expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
   expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+});
+
+test("renders the CLI, MCP and GitHub Action guide routes", async () => {
+  fakeServer();
+  setHash("#/cli");
+  render(<App />);
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "Raksa in the terminal" }),
+  ).toBeTruthy();
+
+  setHash("#/mcp");
+  await waitFor(() => {
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Raksa in your editor" }),
+    ).toBeTruthy();
+  });
+
+  setHash("#/action");
+  await waitFor(() => {
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Raksa on pull requests" }),
+    ).toBeTruthy();
+  });
 });
 
 test("opens the start page for an unknown route", async () => {
