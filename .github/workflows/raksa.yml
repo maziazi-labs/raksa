@@ -200,7 +200,7 @@ jobs:
             echo "## Raksa gate"
             echo ""
             echo "Result: \`${GATE_OUTCOME}\`"
-            if [ "$HAS_LLM_SECRETS" != "true" ]; then
+            if [ "$HAS_LLM_SECRETS" = "false" ]; then
               echo ""
               echo "**Flow 2 dynamic exploit/IDOR checks were skipped because LLM secrets are unavailable on fork PRs.**"
               if [ "$ON_MISSING_SECRETS" = "fail" ]; then

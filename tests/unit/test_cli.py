@@ -177,6 +177,7 @@ def test_workflow_is_fork_pr_safe() -> None:
     assert build["if"] == "steps.secrets.outputs.has_llm_secrets == 'true'"
     summary = _workflow_step("Write the job summary")
     assert isinstance(summary["run"], str)
+    assert '[ "$HAS_LLM_SECRETS" = "false" ]' in summary["run"]
     assert (
         "Flow 2 dynamic exploit/IDOR checks were skipped because LLM secrets are "
         "unavailable on fork PRs." in summary["run"]
