@@ -8,12 +8,14 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { API_BASE } from "../api/client";
 import type { ScanResponse } from "../api/schema";
 import { isTerminalStatus, useScan } from "../api/useScan";
 import { RunningPanel } from "../panels/RunningPanel";
 import { TargetPanel } from "../panels/Target";
 import { TracePanel } from "../panels/TracePanel";
 import { VerdictPanel } from "../panels/VerdictPanel";
+import { Report } from "./Report";
 
 type PollState = "empty" | "loading" | "rate-limited" | "expired" | "error" | "ready";
 
@@ -47,7 +49,26 @@ export function Playground() {
   const [retryKey, setRetryKey] = useState(0);
   const [targetLabel, setTargetLabel] = useState<string | null>(null);
   const [startCount, setStartCount] = useState(0);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [modeLabels, setModeLabels] = useState<Record<string, string>>({});
   const resultRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(`${API_BASE}/health`, { signal: controller.signal })
+      .then(async (response) => (response.ok ? (await response.json()) as {
+        execution_modes?: Record<string, string>;
+      } : null))
+      .then(
+        (body) => {
+          if (!controller.signal.aborted && body?.execution_modes) {
+            setModeLabels(body.execution_modes);
+          }
+        },
+        () => {},
+      );
+    return () => controller.abort();
+  }, []);
 
   const { scan: polledScan, error: polledError, errorStatus: polledErrorStatus } = useScan(
     activeScanId,
@@ -72,6 +93,7 @@ export function Playground() {
 
   const handleScanStarted = (started: ScanResponse, target: string | null) => {
     setTargetLabel(target);
+    setReportOpen(false);
     setRetryKey(0);
     if (isTerminalStatus(started.status)) {
       setActiveScanId(null);
@@ -127,6 +149,16 @@ export function Playground() {
     scan !== null &&
     scan.status !== "COMPLETED";
   const showResult = showScan && scan !== null && !running;
+
+  // Clicking Run near the bottom of a tall input panel leaves the page scrolled;
+  // bring the verdict back into the first viewport when the result arrives.
+  useEffect(() => {
+    if (showResult) document.documentElement.scrollTop = 0;
+  }, [showResult, scan?.scan_id]);
+
+  if (reportOpen && scan !== null) {
+    return <Report scanId={scan.scan_id} onBack={() => setReportOpen(false)} />;
+  }
 
   return (
     <div className="space-y-4">
@@ -195,17 +227,17 @@ export function Playground() {
           {state === "empty" || state === "loading" ? (
             <>
               {placeholder(
-                "Trace",
-                state === "empty"
-                  ? "No trace yet. Pick a fixture or paste a FastAPI file to start a scan."
-                  : "Loading the trace…",
-                true,
-              )}
-              {placeholder(
                 "Verdict",
                 state === "empty"
                   ? "No verdict yet. Pick a fixture or paste a FastAPI file to start a scan."
                   : "Loading the verdict…",
+                true,
+              )}
+              {placeholder(
+                "Trace",
+                state === "empty"
+                  ? "No trace yet. Pick a fixture or paste a FastAPI file to start a scan."
+                  : "Loading the trace…",
                 true,
               )}
             </>
@@ -213,13 +245,26 @@ export function Playground() {
             <RunningPanel scan={scan} targetTitle={targetLabel} />
           ) : showResult && scan !== null ? (
             <>
-              <TracePanel scan={scan} />
-              <VerdictPanel scan={scan} />
+              <VerdictPanel
+                scan={scan}
+                onOpenReport={() => setReportOpen(true)}
+                onRunAgain={() => {
+                  setActiveScanId(null);
+                  setStoredScan(null);
+                  setTargetLabel(null);
+                  document.getElementById("target-panel")?.focus();
+                }}
+                modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
+              />
+              <TracePanel
+                scan={scan}
+                modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
+              />
             </>
           ) : (
             <>
-              {placeholder("Trace", "No trace to show.")}
               {placeholder("Verdict", "No verdict to show.")}
+              {placeholder("Trace", "No trace to show.")}
             </>
           )}
         </div>
