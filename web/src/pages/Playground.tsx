@@ -120,12 +120,12 @@ export function Playground() {
     </section>
   );
 
-  // While the scan is QUEUED or RUNNING, keep the running layout under a
-  // transient polling notice so the elapsed clock and cloth stay continuous.
+  // Keep the running layout for QUEUED, RUNNING and FAILED even under a
+  // transient polling notice, so the cloth and elapsed clock stay continuous.
   const running =
     showScan &&
     scan !== null &&
-    (scan.status === "QUEUED" || scan.status === "RUNNING");
+    scan.status !== "COMPLETED";
   const showResult = showScan && scan !== null && !running;
 
   return (

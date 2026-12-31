@@ -314,3 +314,30 @@ test("keeps the running layout under a transient polling error", async () => {
   expect(cloth().getAttribute("data-finished")).toBe("1");
   expect(screen.getByRole("heading", { name: "No verdict yet" })).toBeTruthy();
 });
+
+test("uses the running layout for a FAILED scan from Playground", async () => {
+  stubViewport(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/fixtures") return jsonResponse(FIXTURES);
+      if (url === "/api/v1/scans" && init?.method === "POST") {
+        return jsonResponse({ ...PATCHED, scan_id: "run-1", status: "QUEUED", stages: [] }, 202);
+      }
+      if (url.startsWith("/api/v1/scans/")) {
+        return jsonResponse({ ...NO_SANDBOX, scan_id: "run-1", status: "FAILED" });
+      }
+      return jsonResponse({ detail: "not found" }, 404);
+    }),
+  );
+  render(<Playground />);
+
+  await startFromPlayground();
+
+  expect(await screen.findByRole("heading", { name: "The scan failed" })).toBeTruthy();
+  expect(row("attack").getAttribute("data-status")).toBe("FAILED");
+  expect(row("remediation").textContent).toContain("skipped");
+  expect(cloth().getAttribute("data-finished")).toBe("2");
+  expect(screen.queryByRole("region", { name: "Trace table" })).toBeTruthy();
+});
