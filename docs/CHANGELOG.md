@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.3](https://github.com/maziazi-labs/raksa/compare/v0.9.2...v0.9.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **api:** cache only clean verdicts in ReplayScanService ([#276](https://github.com/maziazi-labs/raksa/issues/276)) ([47f8aa9](https://github.com/maziazi-labs/raksa/commit/47f8aa9f6a464b83dd94215aa5fc70fefe49fcb8))
+* **core:** eliminate double-slicing in ScanBudget patch window ([#278](https://github.com/maziazi-labs/raksa/issues/278)) ([a747e2e](https://github.com/maziazi-labs/raksa/commit/a747e2e10fa847602d1dee023d22bfcd21c9979b))
+* **sandbox:** retry once on transient pre-start DaytonaCallError ([#277](https://github.com/maziazi-labs/raksa/issues/277)) ([01a61b9](https://github.com/maziazi-labs/raksa/commit/01a61b981c907bc299e1d08c0cf8370a4cfd79b1))
+
 ## [0.9.2](https://github.com/maziazi-labs/raksa/compare/v0.9.1...v0.9.2) (2026-12-30)
 
 
