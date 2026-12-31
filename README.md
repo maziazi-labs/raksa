@@ -26,6 +26,9 @@
   <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io">
     <img src="https://img.shields.io/badge/Live_Demo-Azure_(Jakarta)-0078D4?style=flat-square" alt="Live Demo on Azure Container Apps" />
   </a>
+  <a href="https://youtu.be/pZek5FxAkQA">
+    <img src="https://img.shields.io/badge/Demo_Video-YouTube-FF0000?style=flat-square&logo=youtube&logoColor=white" alt="Watch Demo Video on YouTube" />
+  </a>
 </p>
 
 <p>
@@ -53,12 +56,25 @@
 
 <div align="center">
 
+<a href="https://youtu.be/pZek5FxAkQA">
+  <img src="https://img.youtube.com/vi/pZek5FxAkQA/maxresdefault.jpg" alt="Raksa: AI attacks your app, proves the leak, and tests the fix (YouTube Demo)" width="85%" />
+</a>
+
+<br />
+<sub><b>Watch on YouTube:</b> <a href="https://www.youtube.com/watch?v=pZek5FxAkQA">Raksa: AI attacks your app, proves the leak, and tests the fix</a> · <b>Live Playground (Zero login · Zero API key · Incognito-ready):</b> <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io">https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io</a></sub>
+
+</div>
+
+<br />
+
+<div align="center">
+
 <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io/#/playground">
   <img src="docs/public/assets/dashboard.png" alt="Raksa Playground — Exploit proven, verified patch ready" width="92%" />
 </a>
 
 <br />
-<sub><b>30-Second Public Demo (Zero login · Zero API key · Incognito-ready):</b> <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io">https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io</a></sub>
+<sub><b>Live Playground screenshot:</b> <code>Invoice IDOR</code> exploited with fresh canaries (<code>200 Leaked</code>) and verified fixed in a second sandbox.</sub>
 
 </div>
 
