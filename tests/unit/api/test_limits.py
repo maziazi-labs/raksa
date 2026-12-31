@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from api import limits as limits_module
 from api import scans as scans_module
 from api.limits import (
     CUSTOM_SCANS_PER_HOUR,
@@ -27,18 +29,27 @@ from api.limits import (
 )
 from api.main import create_app
 from api.scans import ScanEngine, ScanRequest
+from raksa_core import __version__
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import StructuredLLM
 from raksa_core.sandbox.docker_runner import DockerRunner
 from raksa_core.schemas import DualOracleResult, ScanResponse, Verdict
 from raksa_core.settings import Settings
 
-FIXTURE = load_fixture(Path(__file__).resolve().parents[3] / "fixtures" / "idor-invoice")
-BENIGN_FIXTURE = load_fixture(
-    Path(__file__).resolve().parents[3] / "fixtures" / "benign-admin-route"
-)
+ROOT = Path(__file__).resolve().parents[3]
+REPLAYS = ROOT / "api" / "replays"
+FIXTURE = load_fixture(ROOT / "fixtures" / "idor-invoice")
+BENIGN_FIXTURE = load_fixture(ROOT / "fixtures" / "benign-admin-route")
 BUNDLE = {"files": {"app.py": "print('x')"}, "entry_file": "app.py"}
 DEMO_SETTINGS = Settings(_env_file=None, public_demo=True, total_scan_timeout_seconds=60)
+CLI_CHECK = (
+    f'uvx --from "git+https://github.com/maziazi-labs/raksa.git@v{__version__}" raksa check .'
+)
+CLI_GATE = f'uvx --from "git+https://github.com/maziazi-labs/raksa.git@v{__version__}" raksa gate .'
+
+
+def recording(fixture_id: str = FIXTURE.spec.id) -> dict[str, Any]:
+    return json.loads((REPLAYS / f"{fixture_id}.json").read_text(encoding="utf-8"))
 
 
 class FakeLedger:
@@ -387,8 +398,9 @@ def test_the_daily_budget_replays_a_stored_fixture_result(gate: FakeGate) -> Non
     body = replay.json()
     assert body["scan_id"] == scan_id
     assert body["status"] == "COMPLETED"
-    assert body["review_reason"] == REPLAY_NOTE
+    assert body["review_reason"].startswith(REPLAY_NOTE)
     assert "replay" in body["review_reason"].lower()
+    assert f"recorded {recording()['recorded_at']}" in body["review_reason"]
     assert custom.status_code == 429
     assert int(custom.headers["retry-after"]) >= 1
     assert len(gate.calls) == 1
@@ -471,7 +483,7 @@ async def test_a_clean_fixture_verdict_is_remembered(
     assert service._fixture_of_scan == {}
 
 
-async def test_a_prebaked_snapshot_is_available_before_any_scan(
+async def test_a_recorded_scan_is_available_before_any_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gate = VerdictGate()
@@ -481,10 +493,17 @@ async def test_a_prebaked_snapshot_is_available_before_any_scan(
     finally:
         await service.stop()
 
+    recorded = recording()
     assert stored is not None
-    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.scan_id == recorded["response"]["scan_id"]
     assert stored.status == "COMPLETED"
     assert stored.verdict == FIXTURE.spec.expected_verdict
+    assert stored.execution_mode == recorded["execution_mode"]
+    assert any(trace.phase == "exploit" for trace in stored.transcripts)
+    assert any(stage.latency_ms is not None for stage in stored.stages)
+    assert stored.review_reason is not None
+    assert stored.review_reason.startswith("replay:")
+    assert recorded["recorded_at"] in stored.review_reason
     assert gate.calls == []
 
 
@@ -501,7 +520,7 @@ async def test_a_scan_with_another_clean_verdict_does_not_overwrite_the_replay(
 
     stored = service.replay(FIXTURE.spec.id)
     assert stored is not None
-    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.scan_id == recording()["response"]["scan_id"]
     assert stored.verdict == FIXTURE.spec.expected_verdict
     assert mismatched.scan_id != stored.scan_id
 
@@ -539,7 +558,7 @@ async def test_a_transient_verdict_alone_is_not_remembered(
 
     stored = service.replay(FIXTURE.spec.id)
     assert stored is not None
-    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.scan_id == recording()["response"]["scan_id"]
     assert stored.scan_id != transient.scan_id
     assert service._fixture_of_scan == {}
 
@@ -594,24 +613,93 @@ def test_fixture_and_custom_daily_budgets_are_tracked_independently(gate: FakeGa
 
     assert fixture_exhausted.status_code == 200
     assert fixture_exhausted.headers["x-raksa-replay"] == "true"
-    assert fixture_exhausted.json()["review_reason"] == REPLAY_NOTE
+    assert fixture_exhausted.json()["review_reason"].startswith(REPLAY_NOTE)
+    assert "recorded " in fixture_exhausted.json()["review_reason"]
     assert custom_exhausted.status_code == 429
     assert custom_exhausted.headers["retry-after"]
     assert len(gate.calls) == 2
 
 
-def test_a_prebaked_fixture_snapshot_serves_on_a_cold_start(gate: FakeGate) -> None:
+def test_a_recorded_fixture_scan_serves_on_a_cold_start(gate: FakeGate) -> None:
+    recorded = recording()
     app = make_app(limits=LimitsConfig(daily_fixture_budget=0))
     with TestClient(app) as client:
         response = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        body = response.json()
+        scan_id = body["scan_id"]
+        fetched = client.get(f"/api/v1/scans/{scan_id}")
+        exported_md = client.get(f"/api/v1/scans/{scan_id}/export", params={"format": "md"})
+        exported_json = client.get(f"/api/v1/scans/{scan_id}/export", params={"format": "json"})
 
     assert response.status_code == 200
     assert response.headers["x-raksa-replay"] == "true"
-    assert response.headers["x-raksa-replay-of"] == f"prebaked-{FIXTURE.spec.id}"
-    body = response.json()
+    assert response.headers["x-raksa-replay-of"] == scan_id
+    assert scan_id == recorded["response"]["scan_id"]
     assert body["status"] == "COMPLETED"
     assert body["verdict"] == FIXTURE.spec.expected_verdict
-    assert body["review_reason"] == REPLAY_NOTE
+    assert body["execution_mode"] == "LIVE_DOCKER_SANDBOX"
+    assert body["execution_mode"] == recorded["execution_mode"]
+    assert any(trace["phase"] == "exploit" for trace in body["transcripts"])
+    assert any(stage["latency_ms"] is not None for stage in body["stages"])
+    assert body["review_reason"].startswith(REPLAY_NOTE)
+    assert f"recorded {recorded['recorded_at']}" in body["review_reason"]
+    assert gate.calls == []
+    assert fetched.status_code == 200
+    assert fetched.json() == body
+    assert exported_md.status_code == 200
+    assert scan_id in exported_md.text
+    assert exported_json.status_code == 200
+    assert exported_json.json()["scan_id"] == scan_id
+
+
+def test_a_fixture_without_a_recording_answers_429_with_cli_fallback(gate: FakeGate) -> None:
+    assert not (REPLAYS / f"{BENIGN_FIXTURE.spec.id}.json").exists()
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=0))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/scans", json={"fixture_id": BENIGN_FIXTURE.spec.id})
+
+    assert response.status_code == 429
+    body = response.json()
+    assert body["fallback"] == {"check": CLI_CHECK, "gate": CLI_GATE}
+    assert gate.calls == []
+
+
+def test_a_fixture_without_a_recording_answers_429_during_surge(
+    hanging_gate: HangingGate,
+) -> None:
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=10, daily_custom_budget=10))
+    with TestClient(app, client=("203.0.113.69", 40000)) as client:
+        for _ in range(3):
+            assert client.post("/api/v1/scans", json={"bundle": BUNDLE}).status_code == 202
+        wait_for_active(app, 3)
+        response = client.post("/api/v1/scans", json={"fixture_id": BENIGN_FIXTURE.spec.id})
+        calls_after = len(hanging_gate.calls)
+
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) >= 1
+    assert response.json()["fallback"] == {"check": CLI_CHECK, "gate": CLI_GATE}
+    assert calls_after == 3
+
+
+def test_a_recording_that_fails_validation_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, gate: FakeGate, tmp_path: Path
+) -> None:
+    (tmp_path / "idor-invoice.json").write_text(
+        (REPLAYS / "idor-invoice.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    broken = recording()
+    broken["fixture_id"] = BENIGN_FIXTURE.spec.id
+    broken["response"]["verdict"] = "NOT_A_VERDICT"
+    (tmp_path / f"{BENIGN_FIXTURE.spec.id}.json").write_text(json.dumps(broken), encoding="utf-8")
+    monkeypatch.setattr(limits_module, "REPLAYS_DIR", tmp_path)
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=0))
+    with TestClient(app) as client:
+        valid = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        invalid = client.post("/api/v1/scans", json={"fixture_id": BENIGN_FIXTURE.spec.id})
+
+    assert valid.status_code == 200
+    assert invalid.status_code == 429
+    assert invalid.json()["fallback"] == {"check": CLI_CHECK, "gate": CLI_GATE}
     assert gate.calls == []
 
 
@@ -631,7 +719,8 @@ def test_fixture_scans_replay_during_surge_concurrency(hanging_gate: HangingGate
     assert response.headers["x-raksa-replay"] == "true"
     body = response.json()
     assert body["verdict"] == FIXTURE.spec.expected_verdict
-    assert body["review_reason"] == REPLAY_NOTE_SURGE
+    assert body["review_reason"].startswith(REPLAY_NOTE_SURGE)
+    assert f"recorded {recording()['recorded_at']}" in body["review_reason"]
     assert "surge" in body["review_reason"].lower()
     assert calls_after == 3
 
@@ -651,8 +740,7 @@ def test_custom_scans_get_a_fast_429_with_cli_fallback_during_surge(
     assert int(response.headers["retry-after"]) >= 1
     body = response.json()
     assert "surge" in body["detail"].lower()
-    assert body["fallback"]["check"].startswith("uvx raksa check")
-    assert "raksa gate" in body["fallback"]["gate"]
+    assert body["fallback"] == {"check": CLI_CHECK, "gate": CLI_GATE}
     assert calls_after == 3
 
 
@@ -668,8 +756,7 @@ def test_custom_budget_exhaustion_returns_429_with_cli_fallback(gate: FakeGate) 
     assert int(second.headers["retry-after"]) >= 1
     body = second.json()
     assert "daily" in body["detail"].lower()
-    assert body["fallback"]["check"].startswith("uvx raksa check")
-    assert "raksa gate" in body["fallback"]["gate"]
+    assert body["fallback"] == {"check": CLI_CHECK, "gate": CLI_GATE}
 
 
 # --- secret guard -----------------------------------------------------------------------
