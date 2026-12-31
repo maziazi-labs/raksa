@@ -15,6 +15,7 @@ COPY README.md LICENSE NOTICE ./
 COPY raksa_core/ raksa_core/
 COPY raksa_cli/ raksa_cli/
 COPY raksa_mcp/ raksa_mcp/
+COPY fixtures/ fixtures/
 RUN uv sync --locked --no-dev --extra gate --extra api --no-editable
 
 FROM python:3.12-slim-bookworm
