@@ -4,7 +4,8 @@
 zero login, zero API key, Incognito-ready:
 <https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io>
 
-1. Click **`Invoice IDOR`** → press **Run security gate** → inspect the
+1. Open <https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io/#/playground>,
+   click **`Invoice IDOR`** → press **Run security gate** → inspect the
    `PATCHED_VERIFIED` unified diff and the Plain-English Impact Card.
 2. Click **`Admin route that may read every tenant`** (Benign) → confirm
    `PASS_NO_EXPLOIT_CONFIRMED` (`0%` false positives).

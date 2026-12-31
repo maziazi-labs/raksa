@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
+import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
 import { useHashRoute } from "./router";
 
@@ -36,9 +37,11 @@ export function App() {
       <main
         id="main"
         tabIndex={-1}
-        className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6"
+        className={`mx-auto w-full max-w-[1440px] flex-1 ${
+          route.id === "home" ? "" : "p-4 sm:p-6"
+        }`}
       >
-        <Playground />
+        {route.id === "home" ? <Home /> : <Playground />}
       </main>
       <Footer />
     </div>

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { FIXTURES_URL } from "./panels/Target";
 import type { FixtureSummary } from "./panels/Target";
@@ -69,12 +69,16 @@ function setHash(hash: string) {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
+beforeEach(() => {
+  window.history.replaceState(null, "", "#/playground");
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.clear();
-  window.history.replaceState(null, "", "#/");
+  window.history.replaceState(null, "", "#/playground");
   document.documentElement.classList.remove("dark");
 });
 
@@ -126,23 +130,31 @@ test("renders the footer on every page", async () => {
   ]);
 });
 
-test("shows the playground at both #/ and #/playground", async () => {
+test("shows Home at #/ and the playground at #/playground", async () => {
   fakeServer();
+  setHash("#/");
   render(<App />);
-  await screen.findByRole("button", { name: /Invoice IDOR/ });
-  expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+  expect(
+    screen.getByRole("heading", {
+      level: 1,
+      name: "Find the leak before someone else does",
+    }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Invoice IDOR/ })).toBeNull();
   expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe(
     "page",
   );
+  expect(
+    screen.getByRole("link", { name: "Playground" }).getAttribute("aria-current"),
+  ).toBeNull();
 
   setHash("#/playground");
-  await waitFor(() => {
-    expect(
-      screen.getByRole("link", { name: "Playground" }).getAttribute("aria-current"),
-    ).toBe("page");
-  });
-  expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
   expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Playground" }).getAttribute("aria-current"),
+  ).toBe("page");
+  expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
 });
 
 test("opens the start page for an unknown route", async () => {
@@ -159,13 +171,18 @@ test("opens the start page for an unknown route", async () => {
 
 test("moves focus to the page heading after a route change", async () => {
   fakeServer();
+  setHash("#/");
   render(<App />);
-  await screen.findByRole("button", { name: /Invoice IDOR/ });
-  const heading = screen.getByRole("heading", { level: 1, name: "Playground" });
-  expect(document.activeElement).not.toBe(heading);
+  const homeHeading = screen.getByRole("heading", {
+    level: 1,
+    name: "Find the leak before someone else does",
+  });
+  expect(document.activeElement).not.toBe(homeHeading);
 
   setHash("#/playground");
-  await waitFor(() => expect(document.activeElement).toBe(heading));
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  const playgroundHeading = screen.getByRole("heading", { level: 1, name: "Playground" });
+  await waitFor(() => expect(document.activeElement).toBe(playgroundHeading));
 });
 
 test("starts and reads a scan from #/playground", async () => {
