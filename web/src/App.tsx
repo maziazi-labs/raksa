@@ -6,6 +6,7 @@ import { Header } from "./components/Header";
 import { ActionGuide } from "./pages/ActionGuide";
 import { CliGuide } from "./pages/CliGuide";
 import { McpGuide } from "./pages/McpGuide";
+import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
 import { useHashRoute, type RouteId } from "./router";
 
@@ -46,9 +47,12 @@ export function App() {
       <main
         id="main"
         tabIndex={-1}
-        className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6"
+        className={`mx-auto w-full max-w-[1440px] flex-1 ${
+          route.id === "home" ? "" : "p-4 sm:p-6"
+        }`}
       >
         {routePage(route.id)}
+        {route.id === "home" ? <Home /> : <Playground />}
       </main>
       <Footer />
     </div>
