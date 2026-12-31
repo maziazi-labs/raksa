@@ -77,11 +77,11 @@ docker build -t raksa . && docker run --rm -p 8080:8080 --env-file .env raksa
 
 ## Live demo
 
-The public demo runs on Cloudflare Containers and deploys only from a tagged
-release; it has no login and an ephemeral ledger. Until a release deploy sets
-`DEMO_URL`, there is no public URL to link here. Run the dashboard locally with
-the commands above, or see [self-hosting.md](docs/public/self-hosting.md) for
-the demo environment and its limits.
+The public demo runs on Azure Container Apps in `indonesiacentral` (Jakarta):
+<https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io>.
+It has no login and an ephemeral ledger. Run the dashboard locally with the
+commands above, or see [self-hosting.md](docs/public/self-hosting.md) for the
+demo environment and its limits.
 
 ## Architecture
 
@@ -128,18 +128,30 @@ primary sources are recorded.
 All cold p95 values are under the two-second budget, with the slowest at
 0.230 s. Reproduce with `uv run --no-sync python tests/unit/test_flow1_speed.py`.
 
-**Flow 2 full pipeline** (70 live runs, 14 self-written fixtures, 5 runs each,
-`gemini-2.5-flash`, 2026-12-26):
+**Flow 2 full pipeline** (70 live runs per sandbox, 14 self-written fixtures,
+5 runs each, `gemini-2.5-flash`, 2026-12-29, commit `00f63aa`):
 
-| Measure | Value |
-| --- | ---: |
-| Detection rate (vulnerable fixtures) | 23/40 (57.5%) |
-| False positives (benign fixtures) | 0/30 (0.0%) |
-| Verified patches (vulnerable fixtures) | 11/40 (27.5%) |
-| Latency p50 / p95 | 14.153 s / 25.376 s |
-| Cost per run (mean) | $0.001135 |
-| Cost total | $0.079460 |
-| Runs that missed the expected verdict | 46/70 |
+| Measure | Docker | Daytona |
+| --- | ---: | ---: |
+| Detection rate (vulnerable fixtures) | 38/40 (95.0%) | 34/40 (85.0%) |
+| False positives (benign fixtures) | 0/30 (0.0%) | 0/30 (0.0%) |
+| Verified patches (vulnerable fixtures) | 22/40 (55.0%) | 9/40 (22.5%) |
+| Latency p50, completed runs | 12.708 s | 14.459 s |
+| Latency p95, completed runs | 23.663 s | 25.669 s |
+| Cost per run (mean) | $0.001659 | $0.001453 |
+| Cost total (70 runs) | $0.116112 | $0.101727 |
+
+**Static tools on the same 14 fixtures** (same commit `00f63aa`):
+
+| Tool | Version | Vulnerable fixtures flagged | Benign fixtures flagged | Proves the exploit | Verifies a fix |
+| --- | --- | ---: | ---: | --- | --- |
+| Bandit | `1.9.4` | 4/8 | 1/6 | no | no |
+| Semgrep | `1.190.0` | 1/8 | 0/6 | no | no |
+| Raksa | live gate | 8/8 | 0/6 | yes | yes |
+
+Neither static tool proves an exploit or verifies a fix: both emit findings
+only, with no canary and no patched-sandbox run. Bandit and Semgrep also cover
+classes the 14 fixtures do not represent.
 
 > These are 14 self-written fixtures. Fourteen self-written fixtures do not
 > support a general detection rate: the table measures Raksa on these fixtures
@@ -212,7 +224,7 @@ Pydantic, Typer, Bandit, HTTPX, PyYAML, pathspec, FastMCP, Instructor, the
 OpenAI SDK, aiosqlite and the Daytona SDK; the dashboard uses React, Vite,
 Tailwind CSS, TypeScript and Vitest. Sandboxes use Docker or Daytona, Flow 1
 looks up package names on PyPI, the default LLM base URL is OpenRouter, and the
-public demo runs on Cloudflare Containers. Exact versions are pinned in
+public demo runs on Azure Container Apps. Exact versions are pinned in
 `uv.lock` and `web/package-lock.json`. Each component keeps its own license;
 Raksa itself is [Apache License 2.0](LICENSE) with attribution in
 [NOTICE](NOTICE). See
