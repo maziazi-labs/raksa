@@ -58,3 +58,6 @@ A pass means this run found no leak. It does not prove that your app is secure.
 * [Check your own code in one command](start/first-check.md)
 * [Let your coding agent use it](guides/mcp.md)
 * [Check every pull request on GitHub](guides/github-action.md)
+
+
+Live-edit proof: written on 31 December 2026 at 15:20 UTC from an edit on the `gitbook` branch.
