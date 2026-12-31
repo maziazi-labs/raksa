@@ -1,25 +1,202 @@
 @import "tailwindcss";
 
-/* Toggle the scheme with the .dark class on <html>. */
+/* Old panels still use `dark:` utilities until the playground rewrite removes them. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-:root {
-  color-scheme: light;
+/* Raksa design tokens, 2026-12-31. Dark only: neutral gray, with three dyes and one yellow.
+   Names say what a color means, not what it looks like.
+   Tailwind 4: `@theme` turns each into bg-*, text-*, border-* and fill-* utilities. */
+@theme {
+  /* Surfaces: pure gray, no tint */
+  --color-surface: #1e1e1e;
+  --color-sunken: #161616;
+  --color-raised: #2e2e2e;
+  --color-term: #0f0f0f;
+  --color-term-2: #191919;
+  /* Text and lines */
+  --color-ink: #f5f5f5;
+  --color-ink-2: #bdbdbd;
+  --color-line-strong: #8a8a8a;
+  --color-line: #424242;
+  /* Marks: cloth and pictures only, never text */
+  --color-intact: #8cc7cb;
+  --color-leak: #e8609c;
+  --color-notice: #b4b45c;
+  --color-canary: #ffd02e;
+  --color-canary-ink: #0f0f0f;
+  /* Fields: backgrounds that carry ink text */
+  --color-intact-field: #235b62;
+  --color-leak-field: #8e2355;
+  --color-notice-field: #5a5a1c;
+  --color-ash-field: #525252;
+  /* Tints: text inside terminal blocks only */
+  --color-term-intact: #b5dfe2;
+  --color-term-leak: #ffb0cf;
+  --color-term-notice: #d8d8a0;
+
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --radius-*: initial;
+  --radius-sm: 4px;
 }
 
-.dark {
+:root {
   color-scheme: dark;
 }
 
-/* Visible focus for keyboard navigation in both schemes (WCAG 2.4.11 / 2.4.13). */
+/* Focus ring for keyboard navigation (WCAG 2.4.11 / 2.4.13). */
 :where(a, button, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid #1d4ed8;
+  outline: 3px solid #93c5fd;
   outline-offset: 2px;
 }
 
-.dark :where(a, button, textarea, summary, [tabindex]):focus-visible {
-  outline-color: #93c5fd;
+/* Raksa motion. The drawing in the markup is the last frame, so without motion the page
+   is complete. `.wait` holds the first frame until the picture is on screen. */
+:root { --m-fast: 160ms; --m-base: 280ms; --m-slow: 600ms; --m-ease: cubic-bezier(0.22, 1, 0.36, 1); }
+
+.il svg { display: block; width: 100%; height: auto; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .il * { transform-box: fill-box; transform-origin: center; }
+  .il .a-fade { animation: r-fade var(--m-base) ease-out both; }
+  .il .a-out { animation: r-out var(--m-fast) ease-out both; }
+  .il .a-pop { animation: r-pop var(--m-base) var(--m-ease) both; }
+  .il .a-drop { animation: r-drop 420ms var(--m-ease) both; }
+  .il .a-wipe { animation: r-wipe 420ms steps(8) both; }
+  .il .a-sew { animation: r-sew var(--m-slow) steps(8) both; }
+  .il .a-tenun { animation: r-wipe 640ms steps(10) both; }
+  .il .h-jaga { animation: h-jaga 3400ms ease-in-out 500ms both; }
+  .il .h-ketuk { transform-origin: left center; animation: h-ketuk 800ms ease-in-out 1000ms 4 both; }
+  .il .h-daun { transform-origin: right center; animation: h-daun 420ms ease-in 3700ms both; }
+  .il .h-pintu { transform-origin: left center; animation: h-pintu 240ms ease-out 4000ms both; }
+  .il .s1-salin { animation: s1-salin 1000ms var(--m-ease) 500ms both; }
+  .il .s2-a { animation: s-pantul 700ms ease-in-out 200ms both; }
+  .il .s2-b { animation: s-pantul 700ms ease-in-out 800ms both; }
+  .il .s2-c { animation: s-masuk 700ms ease-in 1500ms both; }
+  .il .s2-keluar { animation: s2-keluar 900ms var(--m-ease) 2400ms both; }
+  .il .s3-a { animation: s-pantul 900ms ease-in-out 1700ms both; }
+  .il .k-lama { animation: r-out var(--m-fast) ease-out 900ms both; }
+  .il .k1-naik { animation: k1-naik var(--m-slow) var(--m-ease) 1300ms both; }
+  .il .p-klik { animation: p-klik 900ms var(--m-ease) 200ms both; }
+  .il .p-kedip { animation: p-kedip 1000ms steps(1) 500ms 4 both; }
+  .il.wait * { animation-play-state: paused; }
 }
+@keyframes r-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes r-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes r-pop { from { opacity: 0; transform: scale(0.5); } to { opacity: 1; transform: none; } }
+@keyframes r-drop { from { opacity: 0; transform: translateY(-28px); } to { opacity: 1; transform: none; } }
+@keyframes r-wipe { from { clip-path: inset(-4px 100% -4px -4px); } to { clip-path: inset(-4px); } }
+@keyframes r-sew { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
+/* The guard walks past three locked doors and stops at the fourth. */
+@keyframes h-jaga { 0%, 8% { transform: translateX(-324px); } 22%, 34% { transform: translateX(-216px); } 48%, 60% { transform: translateX(-108px); } 76%, 100% { transform: none; } }
+@keyframes h-ketuk { 0%, 60%, 100% { transform: none; } 30% { transform: rotate(-24deg); } }
+@keyframes h-daun { 0% { opacity: 1; transform: none; } 90% { opacity: 1; transform: scaleX(0.12); } 100% { opacity: 0; transform: scaleX(0.1); } }
+@keyframes h-pintu { from { opacity: 0; transform: scaleX(0.2); } to { opacity: 1; transform: none; } }
+@keyframes s1-salin { from { opacity: 0; transform: translateX(-216px); } 30% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes s-pantul { 0% { opacity: 0; transform: none; } 15% { opacity: 1; } 55% { opacity: 1; transform: translateX(150px); } 100% { opacity: 0; transform: translateX(80px); } }
+@keyframes s-masuk { 0% { opacity: 0; transform: none; } 15% { opacity: 1; } 90% { opacity: 1; transform: translateX(184px); } 100% { opacity: 0; transform: translateX(192px); } }
+@keyframes s2-keluar { from { opacity: 0; transform: translateX(156px); } 20% { opacity: 1; transform: translateX(156px); } to { opacity: 1; transform: none; } }
+@keyframes k1-naik { from { transform: translateY(12px); } to { transform: none; } }
+@keyframes p-klik { from { transform: translate(-14px, 6px); } to { transform: none; } }
+@keyframes p-kedip { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+/* Delays: dN is N x 100 ms, gN is cell N of a count. */
+@media (prefers-reduced-motion: no-preference) {
+  .il .d1 { animation-delay: 100ms; }
+  .il .d2 { animation-delay: 200ms; }
+  .il .d3 { animation-delay: 300ms; }
+  .il .d4 { animation-delay: 400ms; }
+  .il .d5 { animation-delay: 500ms; }
+  .il .d6 { animation-delay: 600ms; }
+  .il .d7 { animation-delay: 700ms; }
+  .il .d8 { animation-delay: 800ms; }
+  .il .d9 { animation-delay: 900ms; }
+  .il .d10 { animation-delay: 1000ms; }
+  .il .d11 { animation-delay: 1100ms; }
+  .il .d12 { animation-delay: 1200ms; }
+  .il .d13 { animation-delay: 1300ms; }
+  .il .d14 { animation-delay: 1400ms; }
+  .il .d15 { animation-delay: 1500ms; }
+  .il .d16 { animation-delay: 1600ms; }
+  .il .d17 { animation-delay: 1700ms; }
+  .il .d18 { animation-delay: 1800ms; }
+  .il .d19 { animation-delay: 1900ms; }
+  .il .d20 { animation-delay: 2000ms; }
+  .il .d21 { animation-delay: 2100ms; }
+  .il .d22 { animation-delay: 2200ms; }
+  .il .d23 { animation-delay: 2300ms; }
+  .il .d24 { animation-delay: 2400ms; }
+  .il .d25 { animation-delay: 2500ms; }
+  .il .d26 { animation-delay: 2600ms; }
+  .il .d27 { animation-delay: 2700ms; }
+  .il .d28 { animation-delay: 2800ms; }
+  .il .d29 { animation-delay: 2900ms; }
+  .il .d30 { animation-delay: 3000ms; }
+  .il .d31 { animation-delay: 3100ms; }
+  .il .d32 { animation-delay: 3200ms; }
+  .il .d33 { animation-delay: 3300ms; }
+  .il .d34 { animation-delay: 3400ms; }
+  .il .d35 { animation-delay: 3500ms; }
+  .il .d36 { animation-delay: 3600ms; }
+  .il .d37 { animation-delay: 3700ms; }
+  .il .d38 { animation-delay: 3800ms; }
+  .il .d39 { animation-delay: 3900ms; }
+  .il .d40 { animation-delay: 4000ms; }
+  .il .d41 { animation-delay: 4100ms; }
+  .il .d42 { animation-delay: 4200ms; }
+  .il .g0 { animation-delay: 0ms; }
+  .il .g1 { animation-delay: 30ms; }
+  .il .g2 { animation-delay: 60ms; }
+  .il .g3 { animation-delay: 90ms; }
+  .il .g4 { animation-delay: 120ms; }
+  .il .g5 { animation-delay: 150ms; }
+  .il .g6 { animation-delay: 180ms; }
+  .il .g7 { animation-delay: 210ms; }
+  .il .g8 { animation-delay: 240ms; }
+  .il .g9 { animation-delay: 270ms; }
+  .il .g10 { animation-delay: 300ms; }
+  .il .g11 { animation-delay: 330ms; }
+  .il .g12 { animation-delay: 360ms; }
+  .il .g13 { animation-delay: 390ms; }
+  .il .g14 { animation-delay: 420ms; }
+  .il .g15 { animation-delay: 450ms; }
+  .il .g16 { animation-delay: 480ms; }
+  .il .g17 { animation-delay: 510ms; }
+  .il .g18 { animation-delay: 540ms; }
+  .il .g19 { animation-delay: 570ms; }
+  .il .g20 { animation-delay: 600ms; }
+  .il .g21 { animation-delay: 630ms; }
+  .il .g22 { animation-delay: 660ms; }
+  .il .g23 { animation-delay: 690ms; }
+  .il .g24 { animation-delay: 720ms; }
+  .il .g25 { animation-delay: 750ms; }
+  .il .g26 { animation-delay: 780ms; }
+  .il .g27 { animation-delay: 810ms; }
+  .il .g28 { animation-delay: 840ms; }
+  .il .g29 { animation-delay: 870ms; }
+  .il .g30 { animation-delay: 900ms; }
+  .il .g31 { animation-delay: 930ms; }
+  .il .g32 { animation-delay: 960ms; }
+  .il .g33 { animation-delay: 990ms; }
+  .il .g34 { animation-delay: 1020ms; }
+  .il .g35 { animation-delay: 1050ms; }
+  .il .g36 { animation-delay: 1080ms; }
+  .il .g37 { animation-delay: 1110ms; }
+  .il .g38 { animation-delay: 1140ms; }
+  .il .g39 { animation-delay: 1170ms; }
+}
+
+/* States and components. Use dN or gN above for the stagger inside `.il` only. */
+@media (prefers-reduced-motion: no-preference) {
+  .m-up { animation: m-up 320ms var(--m-ease) both; }
+  .m-line { animation: r-fade var(--m-fast) ease-out both; }
+  .m-wipe { animation: r-wipe 420ms steps(24) both; }
+  .m-bar { transform-origin: left; animation: m-bar 600ms linear both; }
+  .m-shuttle { animation: m-shuttle 1100ms linear infinite; }
+  .m-toast { animation: m-up var(--m-fast) ease-out both; }
+}
+@keyframes m-up { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes m-bar { from { transform: scaleX(0); } to { transform: none; } }
+@keyframes m-shuttle { from { transform: translateX(-100%); } to { transform: translateX(500%); } }
 
 @media (prefers-reduced-motion: reduce) {
   *,
