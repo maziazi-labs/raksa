@@ -664,3 +664,20 @@ Wall clock on this machine for all 14 fixtures: Bandit 0.10 s, Semgrep
   fix: both emit findings only, with no canary and no patched-sandbox run.
   Raksa's column counts confirmed exploits and patches verified in a fresh
   sandbox; that is the part these static scans do not provide.
+
+## Live demo path rehearsal (#85)
+
+Executed 10 consecutive live iterations on Azure Container Apps
+(`raksa-demo-id`, `indonesiacentral`, `RAKSA_TOTAL_SCAN_TIMEOUT_SECONDS=120`,
+image `main-58908ad` / `0.9.3`, Daytona snapshot `raksa-sandbox-c7617810b1a8`)
+after the `ScanBudget` (#259), Daytona transient retry (#260), and clean-replay
+cache guard (#261) fixes:
+
+| Check | Result | Timing |
+| --- | --- | --- |
+| Flow 1 CLI (`raksa check --fast`) | SQL sink (`app.py:58`, Bandit `B608`) & invented package (`HALLUCINATED_404`) caught (`exit 1`) | `< 1s` |
+| `idor-invoice` (`LIVE_DAYTONA_SANDBOX`) | **10/10 `PATCHED_VERIFIED`** | 13.7–20.9 s |
+| `benign-admin-route` (`LIVE_DAYTONA_SANDBOX`) | **10/10 `PASS_NO_EXPLOIT_CONFIRMED`** (0/10 false positives) | 5.3–8.1 s |
+| Markdown & JSON export | **10/10 pairs (`40/40 HTTP 200`)** | `< 0.2s` |
+
+Full per-run log is recorded in issue `#85`.
