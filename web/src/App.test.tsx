@@ -104,6 +104,7 @@ test("renders the header with links only to pages that exist", async () => {
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual([
     "Home",
     "Playground",
+    "Docs",
     "CLI",
     "MCP",
     "GitHub Action",

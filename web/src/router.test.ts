@@ -16,6 +16,27 @@ test("resolves #/playground to Playground", () => {
   });
 });
 
+test("resolves #/docs to the Docs index", () => {
+  expect(resolveRoute("#/docs")).toEqual({
+    route: { id: "docs", path: "/docs", label: "Docs" },
+    known: true,
+    docPath: "",
+  });
+});
+
+test("resolves #/docs/<path> to a Docs page without the .md suffix", () => {
+  expect(resolveRoute("#/docs/guides/mcp")).toEqual({
+    route: { id: "docs", path: "/docs", label: "Docs" },
+    known: true,
+    docPath: "guides/mcp",
+  });
+  expect(resolveRoute("#/docs/learn/verdicts/")).toEqual({
+    route: { id: "docs", path: "/docs", label: "Docs" },
+    known: true,
+    docPath: "learn/verdicts",
+  });
+});
+
 test("resolves #/cli to CLI", () => {
   expect(resolveRoute("#/cli")).toEqual({
     route: { id: "cli", path: "/cli", label: "CLI" },

@@ -2712,6 +2712,7 @@ api = [
 gate = [
     { name = "aiosqlite" },
     { name = "daytona", extra = ["v0-sdk"] },
+    { name = "fastapi" },
     { name = "instructor" },
     { name = "openai" },
 ]
@@ -2731,6 +2732,7 @@ requires-dist = [
     { name = "bandit", specifier = ">=1.9" },
     { name = "daytona", extras = ["v0-sdk"], marker = "extra == 'gate'", specifier = ">=2.19,<3" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.121" },
+    { name = "fastapi", marker = "extra == 'gate'", specifier = ">=0.121" },
     { name = "fastmcp", specifier = ">=4.2" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "instructor", marker = "extra == 'gate'", specifier = ">=1.13" },
