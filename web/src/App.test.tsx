@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { FIXTURES_URL } from "./panels/Target";
@@ -64,11 +64,17 @@ async function startFirstScan() {
   return screen.findByText("Scan scan-1 started.");
 }
 
+function setHash(hash: string) {
+  window.history.replaceState(null, "", hash);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.clear();
+  window.history.replaceState(null, "", "#/");
   document.documentElement.classList.remove("dark");
 });
 
@@ -83,13 +89,98 @@ test("renders the three dashboard panels and a keyboard skip link", () => {
   expect(document.getElementById("main")).toBeTruthy();
 });
 
-test("explains what Raksa does and how a scan works before the first scan", async () => {
+test("renders the header with links only to pages that exist", async () => {
+  fakeServer();
+  render(<App />);
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  const header = document.querySelector("header");
+  expect(header?.textContent).toContain("Raksa");
+  expect(header?.textContent).toContain("Security gate for FastAPI services");
+  const nav = screen.getByRole("navigation", { name: "Main" });
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual([
+    "Home",
+    "Playground",
+  ]);
+});
+
+test("renders the footer on every page", async () => {
+  fakeServer();
+  render(<App />);
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  const footer = document.querySelector("footer");
+  expect(footer?.textContent).toContain("Made by Maziazi Labs");
+  expect(footer?.textContent).toContain(
+    "© 2026 Maziazi Labs. Open source, Apache License 2.0.",
+  );
+  expect(
+    within(footer as HTMLElement)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual([
+    "Made by Maziazi Labs",
+    "GitHub repository",
+    "Docs",
+    "Common questions",
+    "License",
+    "Report a security problem",
+  ]);
+});
+
+test("shows the playground at both #/ and #/playground", async () => {
+  fakeServer();
+  render(<App />);
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe(
+    "page",
+  );
+
+  setHash("#/playground");
+  await waitFor(() => {
+    expect(
+      screen.getByRole("link", { name: "Playground" }).getAttribute("aria-current"),
+    ).toBe("page");
+  });
+  expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+});
+
+test("opens the start page for an unknown route", async () => {
+  fakeServer();
+  setHash("#/does-not-exist");
+  render(<App />);
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  expect(screen.getByRole("heading", { level: 1, name: "Playground" })).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Playground" }).getAttribute("aria-current"),
+  ).toBe("page");
+  await waitFor(() => expect(window.location.hash).toBe("#/playground"));
+});
+
+test("moves focus to the page heading after a route change", async () => {
+  fakeServer();
+  render(<App />);
+  await screen.findByRole("button", { name: /Invoice IDOR/ });
+  const heading = screen.getByRole("heading", { level: 1, name: "Playground" });
+  expect(document.activeElement).not.toBe(heading);
+
+  setHash("#/playground");
+  await waitFor(() => expect(document.activeElement).toBe(heading));
+});
+
+test("starts and reads a scan from #/playground", async () => {
+  fakeServer();
+  setHash("#/playground");
+  render(<App />);
+  await startFirstScan();
+  expect(await screen.findByRole("region", { name: "Trace table" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "No exploit confirmed" })).toBeTruthy();
+});
+
+test("explains how a scan works before the first scan", async () => {
   fakeServer();
   render(<App />);
 
-  expect(document.querySelector("header")?.textContent).toContain(
-    "Raksa attacks a FastAPI app in a sandbox",
-  );
   const guide = screen.getByRole("region", { name: "How a scan works" });
   expect(guide.textContent).toContain("Pick a built-in fixture or paste a FastAPI file");
   expect(guide.textContent).toContain("what was exploited, what was fixed");
@@ -210,14 +301,13 @@ test("shows an error state and retries on demand", async () => {
   expect(await screen.findByRole("heading", { name: "No exploit confirmed" })).toBeTruthy();
 });
 
-test("toggles dark mode and persists the choice", () => {
+test("is dark only: no theme toggle and no stored preference written", () => {
   fakeServer();
+  window.localStorage.clear();
+  const setItem = vi.spyOn(Storage.prototype, "setItem");
   render(<App />);
-  const toggle = screen.getByRole("button", { name: "Dark mode" });
-  expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  toggle.focus();
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("button", { name: /dark mode/i })).toBeNull();
   expect(document.documentElement.classList.contains("dark")).toBe(true);
-  expect(window.localStorage.getItem("raksa-theme")).toBe("dark");
+  expect(window.localStorage.length).toBe(0);
+  expect(setItem).not.toHaveBeenCalled();
 });
