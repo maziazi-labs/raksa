@@ -167,9 +167,12 @@ to this pull request; `tests/e2e_eval/results/` is git-ignored.
 
 The `#264` re-run ran on commit `c73642494aaae6c0ac73ec48f073cf2120ce877c`
 (after #259, #260 and #263) on 2026-12-31 (UTC) with `gemini-2.5-flash` at
-both `60s` (apples-to-apples against `00f63aa`) and `120s` (Azure demo
-profile) timeouts: 14 fixtures × 5 runs = 70 runs per suite (280 runs
-total; `RAKSA_FALLBACK_MODEL` unset in local `.env`).
+both `60s` (apples-to-apples against `00f63aa`) and `120s` timeouts: 14 fixtures
+× 5 runs = 70 runs per suite (280 runs total). **Unmet requirement:** `#264`
+calls for the `120s` Azure-profile suites to run with `RAKSA_FALLBACK_MODEL`
+configured, but `RAKSA_FALLBACK_MODEL` was unset in the local `.env`, so model
+failover remains unverified and `#264` stays open until those `120s` runs are
+repeated with a fallback model.
 
 <!-- e2e-eval:start -->
 ## Live results
@@ -479,15 +482,19 @@ Across all **280 runs** on commit `c736424` (total spend `$0.500855`,
 - **Sandbox/boot errors** (`SANDBOX_UNAVAILABLE` / `SANDBOX_BOOT_ERROR`): `0/280` (`0.0%`).
 - **Timeouts / stage budget exhausted** (`SCAN_TIMEOUT` / stage time): `0/280` (`0.0%`).
 - **Patch `500` errors:** `3/280` (`1.1%`), all on `path-preview` (`GET /preview/....//private/secret.txt`).
-- **LLM provider errors:** `9/280` (`3.2%`), all on Docker (`0` on Daytona), because `RAKSA_FALLBACK_MODEL` was unset in the local `.env`.
+- **LLM provider errors:** `9/280` (`3.2%`), all on Docker (`0` on Daytona); `RAKSA_FALLBACK_MODEL` was unset in the local `.env`, so fallback failover was not exercised.
 
 **Decision gate:** Both `60s` suites meet **`>= 80%` verified patch rate** with
 **`0/30` (0.0%) false positives**, **`0` sandbox/boot errors**, and
-**`0` timeouts**. Close evidence-gated follow-ups **#265** (L3 stderr
-traceback; patch `500` rate is `1.1% < 5%`) and **#266** (speculative
-Sandbox #2 pre-boot; Daytona `60s` is `97.5%` with `0` boot timeouts) as
-unnecessary (YAGNI). Set `RAKSA_FALLBACK_MODEL` in deployment and local
-evaluation environments to absorb transient LLM provider errors.
+**`0` timeouts**. Based on this `60s` evidence, evidence-gated follow-ups
+**#265** (L3 stderr traceback; patch `500` rate is `1.1% < 5%`) and **#266**
+(speculative Sandbox #2 pre-boot; Daytona `60s` is `97.5%` with `0` boot
+timeouts) can be closed as unnecessary (YAGNI).
+
+**Unmet `#264` requirement (follow-up):** The `120s` Azure-profile suites above
+ran without `RAKSA_FALLBACK_MODEL` configured, so they do **not** satisfy the
+fallback-model acceptance criterion or validate failover behavior. Keep `#264`
+open until the `120s` matrix is re-run with `RAKSA_FALLBACK_MODEL` set.
 
 ## Gate latency target
 
