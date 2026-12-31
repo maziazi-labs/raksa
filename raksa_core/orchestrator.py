@@ -149,6 +149,7 @@ class _State:
 
     static_result: StaticScanResult = field(default_factory=StaticScanResult)
     transcripts: list[HttpTranscript] = field(default_factory=list)
+    verify_transcripts: list[HttpTranscript] = field(default_factory=list)
     unresolved_sinks: list[SinkInfo] = field(default_factory=list)
     execution_mode: ExecutionMode | None = None
 
@@ -509,6 +510,29 @@ class _Scan:
                 )
         return transcripts
 
+    def _verify_transcripts(
+        self, exploits: Sequence[HttpAttackSpec], responses: Sequence[ProbeResult]
+    ) -> list[HttpTranscript]:
+        """The redacted replay of the last verification, in the order of the exploits.
+
+        Same count and body limits as the exploit transcripts, so a client can
+        pair each attack with its replay.
+        """
+        return [
+            build_transcript(
+                response,
+                redactor=self._redactor,
+                phase="verify",
+                vuln_class=spec.vuln_class,
+            )
+            for spec, response in zip(
+                exploits[:MAX_EXPLOIT_TRANSCRIPTS],
+                responses[:MAX_EXPLOIT_TRANSCRIPTS],
+                strict=True,
+            )
+            if 100 <= response.status <= 599
+        ]
+
     async def _no_exploit(self, baseline: BaselineResult) -> _Outcome:
         """Nothing captured a canary: a pass, capped by the baseline."""
         await self._skip_patch_stages("no exploit was confirmed")
@@ -628,6 +652,8 @@ class _Scan:
             raise RuntimeError("a patch was verified before sandbox 1 started")
         await self._begin("verification", f"attempt {attempt}")
         observed: list[ProbeResult] = []
+        attack_responses: list[ProbeResult] = []
+        self._state.verify_transcripts = []
         try:
             async with self._stage_time("verification"):
                 result = await verify_patch(
@@ -639,12 +665,17 @@ class _Scan:
                     redactor=self._redactor,
                     owner_read=self._owner_read,
                     previous_session=previous,
+                    attack_responses=attack_responses,
                 )
         except SandboxUnavailableError:
             await self._end("verification", "FAILED", "no sandbox is available")
             raise DegradedError(
                 "SANDBOX_UNAVAILABLE", "the sandbox for the patched target could not start"
             ) from None
+        if attack_responses:
+            self._state.verify_transcripts = self._verify_transcripts(
+                confirmed.exploits, attack_responses
+            )
         verified = patch_is_verified(result)
         await self._end(
             "verification",
@@ -811,7 +842,7 @@ class _Scan:
             impact_card=outcome.impact_card,
             unified_diff=outcome.unified_diff,
             oracle_result=outcome.oracle_result,
-            transcripts=self._state.transcripts,
+            transcripts=[*self._state.transcripts, *self._state.verify_transcripts],
             unresolved_sinks=self._state.unresolved_sinks,
             review_reason=outcome.review_reason,
         )
