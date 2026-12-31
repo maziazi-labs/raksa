@@ -21,7 +21,7 @@
     <img src="https://img.shields.io/badge/False_Positives-0%2F120_(0.0%25)-0EA5E9?style=flat-square" alt="False Positives: 0/120 (0.0%)" />
   </a>
   <a href="#quickstart">
-    <img src="https://img.shields.io/badge/Unit_Tests-1%2C845%2B-1F2937?style=flat-square" alt="1,845+ Unit Tests" />
+    <img src="https://img.shields.io/badge/Offline_Tests-1%2C980-1F2937?style=flat-square" alt="1,980 Offline Tests" />
   </a>
   <a href="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io">
     <img src="https://img.shields.io/badge/Live_Demo-Azure_(Jakarta)-0078D4?style=flat-square" alt="Live Demo on Azure Container Apps" />
@@ -48,7 +48,7 @@
 
 > **Summary:** Static scanners flood teams with false positives and miss business-logic flaws like cross-tenant IDOR, while LLM reviewers guess without proof. **Raksa** gives sub-second static feedback while you code (**Flow 1**), then boots your FastAPI service inside an egress-blocked sandbox with fresh secret canaries before you merge (**Flow 2**). A language model proposes attacks and patches; **deterministic code decides every verdict** from a captured canary, a health check, and a smoke comparison — never from model prose.
 
-> **Honest Evidence Rule:** Every number on this page comes from recorded runs in [`docs/public/benchmark.md`](docs/public/benchmark.md) or primary sources in [`docs/public/sources.md`](docs/public/sources.md). The live benchmark measures **14 self-written FastAPI fixtures** — it does not claim a general real-world detection rate.
+> **Honest Evidence Rule:** Every benchmark and cited figure on this page comes from recorded runs in [`docs/public/benchmark.md`](docs/public/benchmark.md) or primary sources in [`docs/public/sources.md`](docs/public/sources.md); the offline test count (`1,980`) is measured directly by `uv run pytest --collect-only -q`. The live benchmark measures **14 self-written FastAPI fixtures** — it does not claim a general real-world detection rate.
 
 ---
 
@@ -92,7 +92,7 @@
 2. **Zero False Positives on Safe Code (`PASS_NO_EXPLOIT_CONFIRMED`).** Click **`Admin route that may read every tenant`** (Benign) and confirm Raksa returns `PASS_NO_EXPLOIT_CONFIRMED` (`0%` false positives).
 3. **Tamper-Evident Audit Report.** Click **Export Markdown / JSON** to inspect the redacted, hash-chained audit ledger entry (canary values are stripped before storage or export).
 
-The hosted demo runs on Azure Container Apps in `indonesiacentral` (Jakarta) with an ephemeral ledger and daily surge caps (`70` fixture + `30` custom live scans/day; see [self-hosting.md](docs/public/self-hosting.md) for limits and self-hosting instructions).
+The hosted demo runs on Azure Container Apps in `indonesiacentral` (Jakarta) with an ephemeral ledger, separate daily scan budgets (`70` fixture + `30` custom live scans/day), and surge concurrency limits (`MAX_CONCURRENT_SCANS = 3`; see [self-hosting.md](docs/public/self-hosting.md) for limits and self-hosting instructions).
 
 ---
 
@@ -130,7 +130,7 @@ Primary sources and exact wording are logged in [`docs/public/sources.md`](docs/
 | **Runs your code** | No (read-only static analysis) | Yes, inside an egress-blocked sandbox |
 | **Decides a merge** | No (fast editor/CLI feedback) | Yes, through deterministic exit codes |
 
-- **Flow 1** reports candidate IDOR, SQL injection, command injection, and path traversal sinks, Bandit findings, and packages missing from PyPI. It reads only the workspace; its sole network call is the PyPI lookup (`< 0.23s` cold p95 on 2,000 lines).
+- **Flow 1** reports candidate IDOR, SQL injection, command injection, and path traversal sinks, Bandit findings, and packages missing from PyPI. It reads only the workspace; its sole network call is the PyPI lookup (`0.230 s` cold p95 on 2,000 lines).
 - **Flow 2** runs five stages:
   1. **Recon** — extracts routes, dangerous sinks, and missing imports deterministically (no LLM).
   2. **Attack** — asks an LLM for HTTP probes and executes them inside **Sandbox 1**. An exploit counts *only* when a response returns a fresh secret canary planted for that run.
@@ -162,7 +162,7 @@ Every figure below is recorded in [`docs/public/benchmark.md`](docs/public/bench
 | Live full-pipeline false positives (120 benign runs) | **0/120 (0.0%)** | — | — |
 | Live verified patches (160 vulnerable runs) | **149/160 (93.1%)** | — | — |
 | Real unit economics (`gemini-2.5-flash`) | **`$0.00165–$0.00189`/scan** (`$0.001453` 2026-12-29 Daytona mean ≈ `$1.16` / 800 judging scans) | — | — |
-| Automated offline test suite | **`1,845+` unit tests** | — | — |
+| Automated offline test suite (`uv run pytest --collect-only -q`) | **`1,980` tests** | — | — |
 
 ### Flow 1 Speed (`raksa check --fast`)
 
