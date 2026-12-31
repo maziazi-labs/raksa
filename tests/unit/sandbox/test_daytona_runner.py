@@ -41,7 +41,12 @@ from raksa_core.sandbox.daytona_factory import (
     SandboxSpec,
     SnapshotMissingError,
 )
-from raksa_core.sandbox.daytona_runner import START_ATTEMPTS, DaytonaRunner, DaytonaSession
+from raksa_core.sandbox.daytona_runner import (
+    MAX_TRANSIENT_RETRIES,
+    START_ATTEMPTS,
+    DaytonaRunner,
+    DaytonaSession,
+)
 from raksa_core.sandbox.snapshot import snapshot_name
 from raksa_core.schemas import HttpRequestSpec, TargetBundle
 from raksa_core.settings import Settings
@@ -75,15 +80,21 @@ class FakeFactory:
         self.health = 200
         self.status = RUNNING
         self.probe_answer: Callable[[], ExecResult] | None = None
-        self.errors: dict[str, Exception] = {}
+        self.errors: dict[str, Exception | list[Exception]] = {}
         self.delete_failures = 0
         self.deletion = threading.Event()
         self.status_read = threading.Event()
         self.on_create: Callable[[], None] = lambda: None
 
     def _fail(self, call: str) -> None:
-        if call in self.errors:
-            raise self.errors[call]
+        error = self.errors.get(call)
+        if isinstance(error, list):
+            # A list is raised in order, one call at a time, and is empty at the end.
+            if not error:
+                return
+            raise error.pop(0)
+        if error is not None:
+            raise error
 
     def add(self, sandbox_id: str, created_at: datetime | None, labels: dict[str, str]) -> None:
         self.live[sandbox_id] = SandboxRef(sandbox_id, created_at)
@@ -141,6 +152,7 @@ class FakeFactory:
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daytona_runner, "DELETE_PAUSE", 0)
     monkeypatch.setattr(daytona_runner, "POLL_INTERVAL", 0)
+    monkeypatch.setattr(daytona_runner, "TRANSIENT_RETRY_PAUSE", 0.0)
 
 
 @pytest.fixture
@@ -361,6 +373,118 @@ async def test_the_search_for_a_host_ends(factory: FakeFactory, canaries: Canary
         await _start(factory, canaries)
 
     assert len(factory.specs) == START_ATTEMPTS
+    assert factory.live == {}
+
+
+# --- transient failures of Daytona -------------------------------------------
+
+TRANSIENT_ERRORS = [
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaServerError (HTTP 429)", status_code=429
+    ),
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaServerError (HTTP 503)", status_code=503
+    ),
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaProcessExecutionTimeoutError",
+        status_code=None,
+    ),
+]
+PERMANENT_ERRORS = [
+    SnapshotMissingError("the snapshot does not exist"),
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaBadRequestError (HTTP 400)", status_code=400
+    ),
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaAuthenticationError (HTTP 401)",
+        status_code=401,
+    ),
+    DaytonaCallError(
+        "daytona could not create the sandbox: DaytonaAuthenticationError (HTTP 403)",
+        status_code=403,
+    ),
+    DaytonaCallError("DAYTONA_API_KEY is not set"),
+    DaytonaCallError("the daytona SDK is not installed: install raksa[gate]"),
+]
+
+
+@pytest.mark.parametrize("error", TRANSIENT_ERRORS, ids=["429", "503", "timeout"])
+async def test_a_transient_failure_is_tried_once_more(
+    factory: FakeFactory, canaries: CanarySet, error: DaytonaCallError
+) -> None:
+    factory.errors["create"] = [error]
+
+    session = await _start(factory, canaries)
+
+    assert session.sandbox_id == "sandbox-2"
+    assert len(factory.specs) == 2
+
+
+async def test_the_sandbox_of_a_transient_failure_is_deleted(
+    factory: FakeFactory, canaries: CanarySet
+) -> None:
+    factory.errors["after-create"] = [TRANSIENT_ERRORS[1]]
+
+    session = await _start(factory, canaries)
+
+    assert factory.deleted == ["sandbox-1"]
+    assert list(factory.live) == ["sandbox-2"]
+    assert session.sandbox_id == "sandbox-2"
+
+
+async def test_a_transient_failure_after_the_upload_is_tried_once_more(
+    factory: FakeFactory, canaries: CanarySet
+) -> None:
+    factory.errors["upload"] = [TRANSIENT_ERRORS[1]]
+
+    session = await _start(factory, canaries)
+
+    assert factory.deleted == ["sandbox-1"]
+    assert session.sandbox_id == "sandbox-2"
+
+
+@pytest.mark.parametrize("error", TRANSIENT_ERRORS, ids=["429", "503", "timeout"])
+async def test_two_transient_failures_give_up_after_one_retry(
+    factory: FakeFactory, canaries: CanarySet, error: DaytonaCallError
+) -> None:
+    factory.errors["create"] = [error, error]
+
+    with pytest.raises(SandboxUnavailableError, match="could not create the sandbox"):
+        await _start(factory, canaries)
+
+    assert len(factory.specs) == MAX_TRANSIENT_RETRIES + 1
+    assert factory.live == {}
+
+
+async def test_the_message_of_a_transient_failure_is_redacted(
+    factory: FakeFactory, canaries: CanarySet
+) -> None:
+    secret = canaries.values["tenant_b"]
+    error = DaytonaCallError(f"daytona could not create the sandbox: {secret}", status_code=503)
+    factory.errors["create"] = [error, error]
+
+    with pytest.raises(SandboxUnavailableError) as caught:
+        await _start(factory, canaries)
+
+    assert secret not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    PERMANENT_ERRORS,
+    ids=["snapshot", "400", "401", "403", "no-key", "no-sdk"],
+)
+async def test_a_permanent_failure_is_not_tried_again(
+    factory: FakeFactory, canaries: CanarySet, error: DaytonaCallError
+) -> None:
+    factory.errors["create"] = [error]
+
+    with pytest.raises(SandboxUnavailableError):
+        await _start(factory, canaries)
+
+    assert len(factory.specs) == 1
     assert factory.live == {}
 
 
@@ -720,6 +844,25 @@ def test_the_text_of_an_sdk_error_stays_inside_the_factory(
     assert API_KEY not in str(caught.value)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
+
+
+def test_the_status_of_an_sdk_error_travels_along(client: FakeClient) -> None:
+    client.error = DaytonaAuthenticationError("nope", status_code=401)
+
+    with pytest.raises(DaytonaCallError) as caught:
+        _factory().exec("box-1", "true", 7)
+
+    assert caught.value.status_code == 401
+
+
+def test_an_sdk_error_without_a_status_carries_none(client: FakeClient) -> None:
+    client.error = ValueError("no status")
+
+    with pytest.raises(DaytonaCallError) as caught:
+        _factory().exec("box-1", "true", 7)
+
+    assert caught.value.status_code is None
+    assert DaytonaCallError("of raksa").status_code is None
 
 
 def test_without_a_key_the_sdk_is_never_built(
