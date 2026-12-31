@@ -11,6 +11,7 @@ import { Playground } from "./pages/Playground";
 import { useHashRoute, type RouteId } from "./router";
 
 function routePage(id: RouteId) {
+  if (id === "home") return <Home />;
   if (id === "cli") return <CliGuide />;
   if (id === "mcp") return <McpGuide />;
   if (id === "action") return <ActionGuide />;
@@ -52,7 +53,6 @@ export function App() {
         }`}
       >
         {routePage(route.id)}
-        {route.id === "home" ? <Home /> : <Playground />}
       </main>
       <Footer />
     </div>
