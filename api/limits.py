@@ -194,7 +194,10 @@ class ReplayScanService(ScanService):
         fixture_id = self._fixture_of_scan.get(scan.scan_id)
         if fixture_id is None:
             return
-        if scan.status == "COMPLETED":
+        if scan.status == "COMPLETED" and scan.verdict in (
+            "PATCHED_VERIFIED",
+            "PASS_NO_EXPLOIT_CONFIRMED",
+        ):
             self._replays[fixture_id] = scan
         if scan.status in {"COMPLETED", "FAILED"}:
             del self._fixture_of_scan[scan.scan_id]
