@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://api.gitbook.com/gitbook-docs.yaml
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+version: 1
+
+site:
+  title: Raksa Docs
+  structure:
+    - type: space
+      key: space-raksa
+      title: Raksa
+      path: raksa
+      default: true
+      content:
+        directory: ./
+        language: en
