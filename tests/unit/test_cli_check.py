@@ -357,7 +357,7 @@ def test_an_example_cannot_be_combined_with_a_path(tmp_path: Path) -> None:
     result = runner.invoke(app, ["check", "--example", "idor-invoice", str(target)])
 
     assert result.exit_code == 2
-    assert "--example" in result.output
+    assert "cannot be combined with a path" in result.output
 
 
 def test_check_needs_a_path_or_an_example() -> None:
