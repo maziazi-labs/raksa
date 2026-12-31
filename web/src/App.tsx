@@ -3,23 +3,25 @@ import { useEffect, useRef } from "react";
 
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
+import { Docs } from "./pages/Docs";
 import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
 import { useHashRoute } from "./router";
 
 export function App() {
-  const route = useHashRoute();
-  const previousPath = useRef(route.path);
+  const { route, docPath } = useHashRoute();
+  const locationKey = `${route.path}\n${docPath}`;
+  const previousLocation = useRef(locationKey);
 
   useEffect(() => {
     document.documentElement.classList.add("dark");
   }, []);
 
   useEffect(() => {
-    if (previousPath.current === route.path) return;
-    previousPath.current = route.path;
+    if (previousLocation.current === locationKey) return;
+    previousLocation.current = locationKey;
     document.getElementById("page-heading")?.focus();
-  }, [route.path]);
+  }, [locationKey]);
 
   return (
     <div className="flex min-h-screen flex-col bg-surface font-sans text-[15px] leading-6 text-ink">
@@ -37,11 +39,17 @@ export function App() {
       <main
         id="main"
         tabIndex={-1}
-        className={`mx-auto w-full max-w-[1440px] flex-1 ${
-          route.id === "home" ? "" : "p-4 sm:p-6"
+        className={`mx-auto flex w-full max-w-[1440px] flex-1 flex-col ${
+          route.id === "home" || route.id === "docs" ? "" : "p-4 sm:p-6"
         }`}
       >
-        {route.id === "home" ? <Home /> : <Playground />}
+        {route.id === "home" ? (
+          <Home />
+        ) : route.id === "docs" ? (
+          <Docs docPath={docPath} />
+        ) : (
+          <Playground />
+        )}
       </main>
       <Footer />
     </div>
