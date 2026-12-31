@@ -168,6 +168,8 @@ try {
       } else {
         await page.getByText(wait).first().waitFor({ timeout: 10000 });
       }
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(400);
       await page.addScriptTag({ path: AXE });
       const result = await page.evaluate(() =>
         window.axe.run(document, {

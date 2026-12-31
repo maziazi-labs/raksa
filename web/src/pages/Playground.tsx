@@ -62,11 +62,18 @@ function noticeKindFor(status: number | null): NoticeKind {
 function startNoticeFor(error: unknown, onDismiss: () => void): NoticeView | null {
   if (error === null) return null;
   const api = error instanceof ApiError ? error : null;
+  const kind = noticeKindFor(api?.status ?? null);
+  // For a 429, the wait is rendered separately from Retry-After; never repeat
+  // the synthetic "Try again in N seconds" from ApiError.message.
   const body =
     api?.detail ??
-    (error instanceof Error && error.message !== "" ? error.message : String(error));
+    (kind === "limit"
+      ? "Too many requests."
+      : error instanceof Error && error.message !== ""
+        ? error.message
+        : String(error));
   return {
-    kind: noticeKindFor(api?.status ?? null),
+    kind,
     body,
     waitSeconds: api?.retryAfterSeconds ?? null,
     action: { label: "Dismiss", onClick: onDismiss },
@@ -102,13 +109,18 @@ export function Playground() {
     return () => controller.abort();
   }, []);
 
-  const { scan: polledScan, error: polledError, errorStatus: polledErrorStatus } = useScan(
-    activeScanId,
-    retryKey,
-  );
+  const {
+    scan: polledScan,
+    error: polledError,
+    errorStatus: polledErrorStatus,
+    errorDetail: polledErrorDetail,
+    errorWaitSeconds: polledErrorWaitSeconds,
+  } = useScan(activeScanId, retryKey);
   const scan = storedScan ?? polledScan;
   const error = storedScan !== null ? null : polledError;
   const errorStatus = storedScan !== null ? null : polledErrorStatus;
+  const errorDetail = storedScan !== null ? null : polledErrorDetail;
+  const errorWaitSeconds = storedScan !== null ? null : polledErrorWaitSeconds;
   const state = pollState(activeScanId, storedScan, polledScan, error, errorStatus);
   // A transient polling error keeps the last scan on screen beneath the notice.
   const showScan = scan !== null && state !== "expired";
@@ -143,7 +155,8 @@ export function Playground() {
     state === "expired" || state === "rate-limited" || state === "error"
       ? {
           kind: noticeKindFor(errorStatus),
-          body: error ?? "",
+          body: errorDetail ?? error ?? "",
+          waitSeconds: errorWaitSeconds,
           action:
             state === "expired"
               ? {
@@ -237,6 +250,7 @@ export function Playground() {
                 <Notice
                   kind={pollNotice.kind}
                   body={pollNotice.body}
+                  waitSeconds={pollNotice.waitSeconds}
                   action={pollNotice.action}
                 />
               ) : null}

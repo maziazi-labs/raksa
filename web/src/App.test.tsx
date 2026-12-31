@@ -296,7 +296,9 @@ test("shows the rate-limited state with the Retry-After message", async () => {
   await startFirstScan();
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("Rate limited");
-  expect(alert.textContent).toContain("Too many requests. Try again in 5 seconds.");
+  expect(alert.textContent).toContain("slow down");
+  expect(alert.textContent).toContain("Try again in 5 seconds.");
+  expect(alert.textContent).not.toContain("Too many requests. Try again in 5 seconds.");
 });
 
 test("keeps the last scan visible under a transient rate-limit notice", async () => {
@@ -330,6 +332,7 @@ test("shows the expired state and lets the user start over", async () => {
   await startFirstScan();
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("no longer available");
+  expect(alert.textContent).toContain("unknown scan");
   const reset = screen.getByRole("button", { name: "Start a new scan" });
   fireEvent.click(reset);
   await waitFor(() => {
@@ -414,6 +417,19 @@ test("shows the rate-limited notice, wait time and fallback.check from a 429", a
   expect(screen.getByText(fallback)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a 429 without detail shows the wait once", async () => {
+  fakeServer({
+    submit: () => jsonResponse({ fallback: {} }, 429, { "Retry-After": "5" }),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Invoice IDOR/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Rate limited");
+  expect(alert.textContent.match(/Try again in 5 seconds\./g)).toHaveLength(1);
 });
 
 test("shows the secret notice for a 422 from pasted code", async () => {

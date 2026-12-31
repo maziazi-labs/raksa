@@ -174,6 +174,8 @@ test("a 429 shows the waiting time and waits that long before polling again", as
   await advance();
   expect(server.requests).toHaveLength(1);
   expect(result.current.error).toBe("Too many requests. Try again in 5 seconds.");
+  expect(result.current.errorDetail).toBe("slow down");
+  expect(result.current.errorWaitSeconds).toBe(5);
 
   await advance(4999);
   expect(server.requests).toHaveLength(1);

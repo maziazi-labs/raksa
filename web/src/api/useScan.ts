@@ -29,6 +29,10 @@ export interface UseScanResult {
   error: string | null;
   /** HTTP status of the last error, or `null` for a network/parse error. */
   errorStatus: number | null;
+  /** Raw `detail` from the API error body, when there was one. */
+  errorDetail: string | null;
+  /** Wait time from the `Retry-After` header, when the API sent one. */
+  errorWaitSeconds: number | null;
 }
 
 /** Delay after `failures` consecutive failures, before a retry. */
@@ -55,11 +59,15 @@ export function useScan(
   const [scan, setScan] = useState<ScanResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [errorWaitSeconds, setErrorWaitSeconds] = useState<number | null>(null);
 
   useEffect(() => {
     setScan(null);
     setError(null);
     setErrorStatus(null);
+    setErrorDetail(null);
+    setErrorWaitSeconds(null);
     if (!scanId) return;
 
     const controller = new AbortController();
@@ -80,14 +88,19 @@ export function useScan(
         setScan(next);
         setError(null);
         setErrorStatus(null);
+        setErrorDetail(null);
+        setErrorWaitSeconds(null);
         if (!isTerminalStatus(next.status)) {
           schedule(POLL_INTERVAL_MS);
         }
       } catch (caught) {
         if (controller.signal.aborted) return;
         failures += 1;
+        const api = caught instanceof ApiError ? caught : null;
         setError(caught instanceof Error ? caught.message : String(caught));
-        setErrorStatus(caught instanceof ApiError ? caught.status : null);
+        setErrorStatus(api?.status ?? null);
+        setErrorDetail(api?.detail ?? null);
+        setErrorWaitSeconds(api?.retryAfterSeconds ?? null);
         const delay = retryDelay(caught, failures);
         if (delay !== null) schedule(delay);
       }
@@ -101,5 +114,5 @@ export function useScan(
     };
   }, [scanId, retryKey]);
 
-  return { scan, error, errorStatus };
+  return { scan, error, errorStatus, errorDetail, errorWaitSeconds };
 }
