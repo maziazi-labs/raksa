@@ -26,13 +26,17 @@ on:
         description: "Exit 0 when the run is degraded (exit code 2). Use only where a missing gate must not block a merge."
         type: boolean
         default: false
+      on-missing-secrets:
+        description: "When LLM secrets are unavailable: static-only runs Flow 1 (raksa check), fail exits 2."
+        type: string
+        default: "static-only"
     secrets:
       RAKSA_LLM_API_KEY:
         description: "API key of the language model provider."
-        required: true
+        required: false
       RAKSA_LLM_MODEL:
         description: "Model name at the provider."
-        required: true
+        required: false
       RAKSA_LLM_BASE_URL:
         description: "Base URL of the OpenAI-compatible provider. Empty uses the Raksa default."
         required: false
@@ -57,6 +61,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -97,7 +103,36 @@ jobs:
           uv pip install --python "${RUNNER_TEMP}/raksa-venv/bin/python" --quiet \
             "raksa[gate,api] @ git+https://github.com/maziazi-labs/raksa.git@${RAKSA_REF}"
 
+      - name: Detect LLM secrets
+        id: secrets
+        shell: bash
+        env:
+          RAKSA_LLM_API_KEY: ${{ secrets.RAKSA_LLM_API_KEY }}
+          RAKSA_LLM_MODEL: ${{ secrets.RAKSA_LLM_MODEL }}
+          INPUT_ON_MISSING_SECRETS: ${{ inputs.on-missing-secrets }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_ON_MISSING_SECRETS" in
+            static-only|fail) ;;
+            *)
+              echo "::error::on-missing-secrets must be 'static-only' or 'fail', got '${INPUT_ON_MISSING_SECRETS}'."
+              exit 2
+              ;;
+          esac
+          if [ -n "${RAKSA_LLM_API_KEY:-}" ] && [ -n "${RAKSA_LLM_MODEL:-}" ]; then
+            echo "has_llm_secrets=true" >> "$GITHUB_OUTPUT"
+            echo "LLM secrets found; running Flow 2 (raksa gate)."
+          else
+            echo "has_llm_secrets=false" >> "$GITHUB_OUTPUT"
+            echo "LLM secrets are unavailable; fork PRs do not receive repository secrets."
+            if [ "$INPUT_ON_MISSING_SECRETS" = "fail" ]; then
+              echo "::error::LLM secrets are required because on-missing-secrets is fail."
+              exit 2
+            fi
+          fi
+
       - name: Build the sandbox image
+        if: steps.secrets.outputs.has_llm_secrets == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -109,6 +144,7 @@ jobs:
         id: gate
         shell: bash
         env:
+          HAS_LLM_SECRETS: ${{ steps.secrets.outputs.has_llm_secrets }}
           RAKSA_LLM_API_KEY: ${{ secrets.RAKSA_LLM_API_KEY }}
           RAKSA_LLM_MODEL: ${{ secrets.RAKSA_LLM_MODEL }}
           RAKSA_LLM_BASE_URL: ${{ secrets.RAKSA_LLM_BASE_URL }}
@@ -120,11 +156,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/raksa"
-          args=(gate --report "${RUNNER_TEMP}/raksa/report.md")
-          if [ "$INPUT_FAIL_OPEN" = "true" ]; then
-            args+=(--fail-open)
+          report="${RUNNER_TEMP}/raksa/report.md"
+          if [ "$HAS_LLM_SECRETS" = "true" ]; then
+            args=(gate --report "$report")
+            if [ "$INPUT_FAIL_OPEN" = "true" ]; then
+              args+=(--fail-open)
+            fi
+            "${RUNNER_TEMP}/raksa-venv/bin/raksa" "${args[@]}" -- "$INPUT_PATH"
+          else
+            echo "LLM secrets are unavailable; running Flow 1 (raksa check)."
+            set +e
+            "${RUNNER_TEMP}/raksa-venv/bin/raksa" check "$INPUT_PATH" > "$report"
+            status=$?
+            set -e
+            cat "$report"
+            if [ "$status" -eq 2 ] && [ "$INPUT_FAIL_OPEN" = "true" ]; then
+              echo "WARNING: --fail-open is set. The static check did not finish and this is NOT a pass." >&2
+              exit 0
+            fi
+            exit "$status"
           fi
-          "${RUNNER_TEMP}/raksa-venv/bin/raksa" "${args[@]}" -- "$INPUT_PATH"
 
       - name: Upload the report
         if: always()
@@ -141,12 +192,22 @@ jobs:
         env:
           REPORT: ${{ runner.temp }}/raksa/report.md
           GATE_OUTCOME: ${{ steps.gate.outcome }}
+          HAS_LLM_SECRETS: ${{ steps.secrets.outputs.has_llm_secrets }}
+          ON_MISSING_SECRETS: ${{ inputs.on-missing-secrets }}
         run: |
           set -euo pipefail
           {
             echo "## Raksa gate"
             echo ""
             echo "Result: \`${GATE_OUTCOME}\`"
+            if [ "$HAS_LLM_SECRETS" != "true" ]; then
+              echo ""
+              echo "**Flow 2 dynamic exploit/IDOR checks were skipped because LLM secrets are unavailable on fork PRs.**"
+              if [ "$ON_MISSING_SECRETS" = "fail" ]; then
+                echo ""
+                echo "The gate exited 2 because \`on-missing-secrets: fail\` was requested."
+              fi
+            fi
             echo ""
             if [ -f "$REPORT" ]; then
               cat "$REPORT"
