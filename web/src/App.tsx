@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
+import { Docs } from "./pages/Docs";
 import { ActionGuide } from "./pages/ActionGuide";
 import { CliGuide } from "./pages/CliGuide";
 import { McpGuide } from "./pages/McpGuide";
@@ -10,8 +11,9 @@ import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
 import { useHashRoute, type RouteId } from "./router";
 
-function routePage(id: RouteId) {
+function routePage(id: RouteId, docPath?: string) {
   if (id === "home") return <Home />;
+  if (id === "docs") return <Docs docPath={docPath ?? ""} />;
   if (id === "cli") return <CliGuide />;
   if (id === "mcp") return <McpGuide />;
   if (id === "action") return <ActionGuide />;
@@ -19,18 +21,19 @@ function routePage(id: RouteId) {
 }
 
 export function App() {
-  const route = useHashRoute();
-  const previousPath = useRef(route.path);
+  const { route, docPath } = useHashRoute();
+  const locationKey = `${route.path}\n${docPath}`;
+  const previousLocation = useRef(locationKey);
 
   useEffect(() => {
     document.documentElement.classList.add("dark");
   }, []);
 
   useEffect(() => {
-    if (previousPath.current === route.path) return;
-    previousPath.current = route.path;
+    if (previousLocation.current === locationKey) return;
+    previousLocation.current = locationKey;
     document.getElementById("page-heading")?.focus();
-  }, [route.path]);
+  }, [locationKey]);
 
   return (
     <div className="flex min-h-screen flex-col bg-surface font-sans text-[15px] leading-6 text-ink">
@@ -48,11 +51,11 @@ export function App() {
       <main
         id="main"
         tabIndex={-1}
-        className={`mx-auto w-full max-w-[1440px] flex-1 ${
-          route.id === "home" ? "" : "p-4 sm:p-6"
+        className={`mx-auto flex w-full max-w-[1440px] flex-1 flex-col ${
+          route.id === "home" || route.id === "docs" ? "" : "p-4 sm:p-6"
         }`}
       >
-        {routePage(route.id)}
+        {routePage(route.id, docPath)}
       </main>
       <Footer />
     </div>
