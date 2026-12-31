@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/maziazi-labs/raksa/compare/v0.9.4...v1.0.0) (2026-12-31)
+
+
+### Miscellaneous Chores
+
+* release 1.0.0 ([#286](https://github.com/maziazi-labs/raksa/issues/286)) ([a4a554a](https://github.com/maziazi-labs/raksa/commit/a4a554a7470425a9e840219bdea8c229e4800c82))
+
 ## [0.9.4](https://github.com/maziazi-labs/raksa/compare/v0.9.3...v0.9.4) (2026-12-31)
 
 
