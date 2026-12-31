@@ -26,7 +26,9 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
+from pathlib import Path
 from typing import Any, Final, Literal
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -38,10 +40,11 @@ from api.scans import (
     ScanService,
     contains_secret_material,
 )
+from raksa_core import __version__
 from raksa_core.fixtures import Fixture
-from raksa_core.orchestrator import STAGES
+from raksa_core.logging import get_logger
 from raksa_core.sandbox.docker_runner import DockerRunner
-from raksa_core.schemas import DualOracleResult, ScanResponse, StageTrace, Verdict
+from raksa_core.schemas import ScanResponse, Verdict
 from raksa_core.settings import Settings
 
 __all__ = [
@@ -64,6 +67,11 @@ __all__ = [
     "SecurityHeadersMiddleware",
     "without_docker_runner",
 ]
+
+LOGGER = get_logger("api.limits")
+
+REPLAYS_DIR: Final = Path(__file__).resolve().parent / "replays"
+"""Recorded answers of live scans, one JSON file per fixture id."""
 
 MAX_REQUEST_BODY_BYTES: Final = 32 * 1024
 """The largest request body, in bytes, that the demo reads."""
@@ -95,11 +103,18 @@ REPLAY_NOTE: Final = f"{_REPLAY_PREFIX}the daily budget is used up"
 REPLAY_NOTE_SURGE: Final = f"{_REPLAY_PREFIX}the scan host is at surge concurrency"
 """The label a replayed result carries when every scan slot is busy."""
 
-CLI_FALLBACK: Final[Mapping[str, str]] = {
-    "check": "uvx raksa check .",
-    "gate": "raksa gate .",
-}
-"""The local commands offered when custom surges cannot be accepted."""
+
+def cli_fallback(version: str = __version__) -> dict[str, str]:
+    """The local commands that run Raksa, pinned to `version`."""
+    source = f"git+https://github.com/maziazi-labs/raksa.git@v{version}"
+    return {
+        "check": f'uvx --from "{source}" raksa check .',
+        "gate": f'uvx --from "{source}" raksa gate .',
+    }
+
+
+CLI_FALLBACK: Final[Mapping[str, str]] = cli_fallback()
+"""The local commands offered when the demo cannot start a scan."""
 
 DEFAULT_TRUSTED_PROXIES: Final[tuple[str, ...]] = ("127.0.0.0/8", "::1/128")
 """Where the reverse proxy of a container or hosting platform may run.
@@ -196,32 +211,38 @@ _CLEAN_VERDICTS: Final[frozenset[Verdict]] = frozenset(
 )
 
 
-def _prebaked_snapshots(fixtures: Mapping[str, Fixture]) -> dict[str, ScanResponse]:
-    """Deterministic clean snapshots so a cold process still has fixture replays."""
-    snapshots: dict[str, ScanResponse] = {}
-    for fixture_id, fixture in fixtures.items():
-        verdict = fixture.spec.expected_verdict
-        if verdict not in _CLEAN_VERDICTS:
+@dataclass(frozen=True, slots=True)
+class _Recording:
+    """A completed result from a live scan, and the day it was recorded."""
+
+    response: ScanResponse
+    recorded_on: str
+
+
+def _load_recordings(directory: Path) -> dict[str, _Recording]:
+    """Read the recorded scan files. A file that fails `ScanResponse` is not served."""
+    recordings: dict[str, _Recording] = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("the recording is not a JSON object")
+            response = ScanResponse.model_validate(raw["response"])
+            recorded_on = raw["recorded_at"]
+            commit = raw["commit"]
+            mode = raw["execution_mode"]
+            if raw.get("fixture_id") != path.stem:
+                raise ValueError("fixture_id does not match the file name")
+            if not isinstance(recorded_on, str) or not isinstance(commit, str) or not commit:
+                raise ValueError("the recording misses its date or commit")
+            date.fromisoformat(recorded_on)
+            if mode != response.execution_mode or response.status != "COMPLETED":
+                raise ValueError("the recording does not match its metadata")
+        except (OSError, ValueError, KeyError, TypeError):
+            LOGGER.warning("ignoring the invalid replay recording %s", path.name)
             continue
-        fields: dict[str, Any] = {
-            "scan_id": f"prebaked-{fixture_id}",
-            "status": "COMPLETED",
-            "verdict": verdict,
-            "stages": [StageTrace(stage=stage, status="COMPLETED") for stage in STAGES],
-        }
-        if verdict == "PATCHED_VERIFIED":
-            entry = fixture.bundle.entry_file
-            fields["unified_diff"] = f"--- a/{entry}\n+++ b/{entry}\n"
-            fields["oracle_result"] = DualOracleResult(
-                boot_ok=True,
-                health_status=200,
-                exploit_blocked=True,
-                canary_leaked=False,
-                smoke_tests_passed=True,
-                promoted_smoke_count=0,
-            )
-        snapshots[fixture_id] = ScanResponse.model_validate(fields)
-    return snapshots
+        recordings[path.stem] = _Recording(response=response, recorded_on=recorded_on)
+    return recordings
 
 
 class ReplayScanService(ScanService):
@@ -229,9 +250,9 @@ class ReplayScanService(ScanService):
 
     When the daily budget is used up or the host is at surge capacity, a
     fixture request returns a stored result instead of starting a paid scan.
-    Clean snapshots built from each fixture's expected verdict are available
-    from boot, so a restart or a cold cache never leaves a fixture without a
-    replay.
+    A fixture this process has not run yet falls back to its recording in
+    `api/replays/`, captured from a live scan. A fixture with neither has no
+    replay and is never given an invented answer.
     """
 
     def __init__(
@@ -243,12 +264,12 @@ class ReplayScanService(ScanService):
     ) -> None:
         super().__init__(settings, engine, fixtures=fixtures)
         self._fixture_of_scan: dict[str, str] = {}
-        self._replays: dict[str, ScanResponse] = {}
-        self._prebaked = _prebaked_snapshots(fixtures if fixtures is not None else {})
+        self._replays: dict[str, _Recording] = {}
+        self._recordings: dict[str, _Recording] = {}
 
     async def start(self) -> None:
         await super().start()
-        self._prebaked = _prebaked_snapshots(self._fixtures or {})
+        self._recordings = _load_recordings(REPLAYS_DIR)
 
     async def submit(self, request: ScanRequest) -> ScanResponse:
         queued = await super().submit(request)
@@ -261,20 +282,43 @@ class ReplayScanService(ScanService):
         fixture_id = self._fixture_of_scan.get(scan.scan_id)
         if fixture_id is None:
             return
-        fixture = (self._fixtures or {}).get(fixture_id)
-        if (
-            fixture is not None
-            and scan.status == "COMPLETED"
-            and scan.verdict == fixture.spec.expected_verdict
-            and scan.verdict in _CLEAN_VERDICTS
-        ):
-            self._replays[fixture_id] = scan
+        if self._is_clean_replay(fixture_id, scan):
+            self._replays[fixture_id] = _Recording(
+                response=scan, recorded_on=datetime.now(UTC).date().isoformat()
+            )
         if scan.status in {"COMPLETED", "FAILED"}:
             del self._fixture_of_scan[scan.scan_id]
 
-    def replay(self, fixture_id: str) -> ScanResponse | None:
-        """The last clean result of `fixture_id`, else its pre-baked snapshot."""
-        return self._replays.get(fixture_id) or self._prebaked.get(fixture_id)
+    def _is_clean_replay(self, fixture_id: str, scan: ScanResponse) -> bool:
+        """Whether a live scan may replace the stored result of its fixture.
+
+        A clean verdict that disagrees with the recording is not that fixture's
+        expected result, so it must not replace the replay.
+        """
+        if scan.status != "COMPLETED" or scan.verdict not in _CLEAN_VERDICTS:
+            return False
+        recorded = self._recordings.get(fixture_id)
+        return recorded is None or scan.verdict == recorded.response.verdict
+
+    def replay(self, fixture_id: str, note: str = REPLAY_NOTE) -> ScanResponse | None:
+        """A labeled copy of the last clean result, else of the recorded scan.
+
+        The copy is remembered, so `GET /api/v1/scans/{id}` and the export
+        answer for the id that the replay POST returned.
+        """
+        recording = self._replays.get(fixture_id) or self._recordings.get(fixture_id)
+        if recording is None:
+            return None
+        replayed = recording.response.model_copy(
+            update={
+                "review_reason": _replay_reason(
+                    note, recording.recorded_on, recording.response.review_reason
+                )
+            }
+        )
+        self._scans[replayed.scan_id] = replayed
+        self._scans.move_to_end(replayed.scan_id)
+        return replayed
 
 
 class DemoLimitsMiddleware:
@@ -348,16 +392,27 @@ class DemoLimitsMiddleware:
         budget: _DailyBudget
         if kind == "fixture":
             if surge:
-                replay = self._stored_fixture(scope, fixture_id)
+                replay = self._stored_fixture(scope, fixture_id, REPLAY_NOTE_SURGE)
                 if replay is not None:
-                    await _send_replay(send, replay, REPLAY_NOTE_SURGE)
+                    await _send_replay(send, replay)
                     return
+                self._rate.release(rate_slot)
+                await _send_rejection(
+                    send,
+                    _Rejection(
+                        429,
+                        "the scan host is at surge concurrency; try again later",
+                        retry_after=SURGE_RETRY_AFTER,
+                        fallback=CLI_FALLBACK,
+                    ),
+                )
+                return
             budget = self._fixture_budget
             budget_slot = budget.reserve()
             if budget_slot is None:
-                replay = self._stored_fixture(scope, fixture_id)
+                replay = self._stored_fixture(scope, fixture_id, REPLAY_NOTE)
                 if replay is not None:
-                    await _send_replay(send, replay, REPLAY_NOTE)
+                    await _send_replay(send, replay)
                     return
                 self._rate.release(rate_slot)
                 await _send_rejection(
@@ -366,6 +421,7 @@ class DemoLimitsMiddleware:
                         429,
                         "the daily fixture scan budget is used up; try again later",
                         retry_after=budget.retry_after(),
+                        fallback=CLI_FALLBACK,
                     ),
                 )
                 return
@@ -420,14 +476,16 @@ class DemoLimitsMiddleware:
         await self.app(scope, receive, observe)
         return status
 
-    def _stored_fixture(self, scope: Scope, fixture_id: str | None) -> ScanResponse | None:
+    def _stored_fixture(
+        self, scope: Scope, fixture_id: str | None, note: str = REPLAY_NOTE
+    ) -> ScanResponse | None:
         if fixture_id is None:
             return None
         app = scope.get("app")
         service = getattr(getattr(app, "state", None), "scans", None)
         if not isinstance(service, ReplayScanService):
             return None
-        return service.replay(fixture_id)
+        return service.replay(fixture_id, note)
 
 
 def without_docker_runner(engine: ScanEngine) -> ScanEngine:
@@ -711,14 +769,19 @@ async def _send_rejection(send: Send, rejection: _Rejection) -> None:
     await _send_json(send, rejection.status, payload, headers=headers)
 
 
-async def _send_replay(send: Send, scan: ScanResponse, note: str = REPLAY_NOTE) -> None:
-    if scan.review_reason and not scan.review_reason.startswith(REPLAY_NOTE):
-        note = f"{note} ({scan.review_reason})"
-    replayed = scan.model_copy(update={"review_reason": note})
+def _replay_reason(note: str, recorded_on: str, previous: str | None) -> str:
+    """The replay label, naming the day of the recording and any prior reason."""
+    text = f"{note} (recorded {recorded_on})"
+    if previous and not previous.startswith(_REPLAY_PREFIX):
+        return f"{text} ({previous})"
+    return text
+
+
+async def _send_replay(send: Send, scan: ScanResponse) -> None:
     await _send_json(
         send,
         200,
-        replayed.model_dump(mode="json"),
+        scan.model_dump(mode="json"),
         headers={
             "X-Raksa-Replay": "true",
             "X-Raksa-Replay-Of": scan.scan_id,
