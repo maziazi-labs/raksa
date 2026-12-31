@@ -280,3 +280,37 @@ test("from 1024px, starting a scan does not move focus away from the input", asy
   await screen.findByRole("heading", { name: "Running the gate on Invoice IDOR" });
   expect(document.activeElement).not.toBe(document.getElementById("result"));
 });
+
+test("keeps the running layout under a transient polling error", async () => {
+  stubViewport(true);
+  let polls = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/fixtures") return jsonResponse(FIXTURES);
+      if (url === "/api/v1/scans" && init?.method === "POST") {
+        return jsonResponse({ ...PATCHED, scan_id: "run-1", status: "QUEUED", stages: [] }, 202);
+      }
+      if (url.startsWith("/api/v1/scans/")) {
+        polls += 1;
+        return polls === 2
+          ? jsonResponse({ detail: "service unavailable" }, 500)
+          : jsonResponse(running({ scan_id: "run-1" }));
+      }
+      return jsonResponse({ detail: "not found" }, 404);
+    }),
+  );
+  render(<Playground />);
+
+  await startFromPlayground();
+
+  expect(
+    await screen.findByRole("heading", { name: "Running the gate on Invoice IDOR" }),
+  ).toBeTruthy();
+  const alert = await screen.findByRole("alert", undefined, { timeout: 3000 });
+  expect(alert.textContent).toContain("Could not load this scan");
+  expect(screen.getByRole("heading", { name: "Running the gate on Invoice IDOR" })).toBeTruthy();
+  expect(cloth().getAttribute("data-finished")).toBe("1");
+  expect(screen.getByRole("heading", { name: "No verdict yet" })).toBeTruthy();
+});

@@ -204,6 +204,10 @@ export function RunningPanel({ scan, targetTitle = null }: RunningPanelProps) {
       </div>
 
       <RunningCloth finished={finished} />
+
+      <section aria-label="Verdict" className="mt-6">
+        <h3 className="text-base font-semibold leading-6 text-ink">No verdict yet</h3>
+      </section>
     </section>
   );
 }
