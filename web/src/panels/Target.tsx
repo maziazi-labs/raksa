@@ -31,6 +31,8 @@ export interface TargetPanelProps {
   stages?: StageTrace[];
   /** Called with the accepted scan and the chosen sample title (or null). */
   onScanStarted?: (scan: ScanResponse, target: string | null) => void;
+  /** Called with a start failure (or null when the target is edited), when the page owns notices. */
+  onStartError?: (error: unknown) => void;
 }
 
 const VULN_CLASS_LABELS: Record<VulnClass, string> = {
@@ -213,7 +215,12 @@ function StageProgress({ stages }: { stages: StageTrace[] | undefined }) {
   );
 }
 
-export function TargetPanel({ scanning = false, stages, onScanStarted }: TargetPanelProps) {
+export function TargetPanel({
+  scanning = false,
+  stages,
+  onScanStarted,
+  onStartError,
+}: TargetPanelProps) {
   const [fixtures, setFixtures] = useState<FixtureSummary[]>([]);
   const [loadingFixtures, setLoadingFixtures] = useState(true);
   const [fixturesError, setFixturesError] = useState<string | null>(null);
@@ -263,6 +270,7 @@ export function TargetPanel({ scanning = false, stages, onScanStarted }: TargetP
   const resetOutcome = () => {
     setSubmitError(null);
     setStartedScan(null);
+    onStartError?.(null);
   };
 
   const selectFixture = (fixture: FixtureSummary) => {
@@ -288,7 +296,11 @@ export function TargetPanel({ scanning = false, stages, onScanStarted }: TargetP
       setStartedScan(scan);
       onScanStarted?.(scan, selectedFixture?.title ?? null);
     } catch (caught) {
-      setSubmitError(caught instanceof Error ? caught.message : String(caught));
+      if (onStartError !== undefined) {
+        onStartError(caught);
+      } else {
+        setSubmitError(caught instanceof Error ? caught.message : String(caught));
+      }
     } finally {
       setSubmitting(false);
     }

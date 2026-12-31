@@ -6,6 +6,7 @@ import {
   getScan,
   isRetryableStatus,
   parseRetryAfter,
+  retryAfterText,
   startScan,
 } from "./client";
 import type { ScanResponse } from "./schema";
@@ -86,7 +87,49 @@ test("a 429 carries the waiting time from Retry-After", async () => {
   expect(apiError.status).toBe(429);
   expect(apiError.retryAfterSeconds).toBe(7);
   expect(apiError.retryable).toBe(true);
+  expect(apiError.detail).toBe("slow down");
   expect(apiError.message).toBe("Too many requests. Try again in 7 seconds.");
+});
+
+test("a 429 keeps fallback.check from the API body", async () => {
+  const check =
+    'uvx --from "git+https://github.com/maziazi-labs/raksa.git@v1.0.0" raksa check .';
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      jsonResponse(
+        {
+          detail: "the daily scan budget is used up; try again later",
+          fallback: { check, gate: "uvx --from ... raksa gate ." },
+        },
+        429,
+        { "Retry-After": "5" },
+      ),
+    ),
+  );
+
+  const error = (await startScan({ fixture_id: "idor-invoice" }).catch(
+    (caught: unknown) => caught,
+  )) as ApiError;
+
+  expect(error.status).toBe(429);
+  expect(error.detail).toBe("the daily scan budget is used up; try again later");
+  expect(error.fallback?.check).toBe(check);
+  expect(error.fallback?.gate).toBe("uvx --from ... raksa gate .");
+  expect(retryAfterText(5)).toBe("Try again in 5 seconds.");
+  expect(retryAfterText(1)).toBe("Try again in 1 second.");
+});
+
+test("a malformed or empty fallback is ignored", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      jsonResponse({ detail: "slow down", fallback: { check: "  " } }, 429),
+    ),
+  );
+
+  const error = (await getScan("scan-1").catch((caught: unknown) => caught)) as ApiError;
+  expect(error.fallback).toBeNull();
 });
 
 test("a 429 without Retry-After still says what to do", async () => {

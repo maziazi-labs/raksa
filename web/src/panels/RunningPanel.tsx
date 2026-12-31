@@ -89,12 +89,12 @@ function RunningCloth({ finished }: { finished: number }) {
   }
   const light: string[] = [];
   const cross: string[] = [];
-  const dark: string[] = [];
+  const weaveDark: string[] = [];
   for (let c = 0; c < woven; c += 1) {
     for (let r = 0; r < CLOTH_ROWS; r += 1) {
       const square = `M${c * CELL} ${r * CELL}h${CELL}v${CELL}h-${CELL}z`;
       if (c % 2 === 0 && r % 2 === 0) light.push(square);
-      else if (c % 2 === 1 && r % 2 === 1) dark.push(square);
+      else if (c % 2 === 1 && r % 2 === 1) weaveDark.push(square);
       else cross.push(square);
     }
   }
@@ -113,7 +113,7 @@ function RunningCloth({ finished }: { finished: number }) {
         <path d={squares(warp)} className="fill-line-strong" />
         {light.length > 0 && <path d={squares(light)} className="fill-ink" />}
         {cross.length > 0 && <path d={squares(cross)} className="fill-line-strong" />}
-        {dark.length > 0 && <path d={squares(dark)} className="fill-term" />}
+        {weaveDark.length > 0 && <path d={squares(weaveDark)} className="fill-term" />}
       </svg>
     </div>
   );

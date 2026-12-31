@@ -8,9 +8,12 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { API_BASE } from "../api/client";
+import { API_BASE, ApiError } from "../api/client";
 import type { ScanResponse } from "../api/schema";
 import { isTerminalStatus, useScan } from "../api/useScan";
+import { CliCard } from "../components/CliCard";
+import { Notice } from "../components/Notice";
+import type { NoticeAction, NoticeKind } from "../components/Notice";
 import { RunningPanel } from "../panels/RunningPanel";
 import { TargetPanel } from "../panels/Target";
 import { TracePanel } from "../panels/TracePanel";
@@ -42,10 +45,39 @@ function isNarrowViewport(): boolean {
   return !window.matchMedia("(min-width: 1024px)").matches;
 }
 
+interface NoticeView {
+  kind: NoticeKind;
+  body: string;
+  waitSeconds?: number | null;
+  action?: NoticeAction;
+}
+
+function noticeKindFor(status: number | null): NoticeKind {
+  if (status === 429) return "limit";
+  if (status === 404) return "expired";
+  if (status === 422) return "secret";
+  return "error";
+}
+
+function startNoticeFor(error: unknown, onDismiss: () => void): NoticeView | null {
+  if (error === null) return null;
+  const api = error instanceof ApiError ? error : null;
+  const body =
+    api?.detail ??
+    (error instanceof Error && error.message !== "" ? error.message : String(error));
+  return {
+    kind: noticeKindFor(api?.status ?? null),
+    body,
+    waitSeconds: api?.retryAfterSeconds ?? null,
+    action: { label: "Dismiss", onClick: onDismiss },
+  };
+}
+
 export function Playground() {
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   // A scan the POST already finished (a stored result). Never polled.
   const [storedScan, setStoredScan] = useState<ScanResponse | null>(null);
+  const [startError, setStartError] = useState<unknown>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [targetLabel, setTargetLabel] = useState<string | null>(null);
   const [startCount, setStartCount] = useState(0);
@@ -105,25 +137,25 @@ export function Playground() {
     setStartCount((count) => count + 1);
   };
 
-  const notice =
+  const startNotice = startNoticeFor(startError, () => setStartError(null));
+  const startApiError = startError instanceof ApiError ? startError : null;
+  const pollNotice: NoticeView | null =
     state === "expired" || state === "rate-limited" || state === "error"
       ? {
-          title:
+          kind: noticeKindFor(errorStatus),
+          body: error ?? "",
+          action:
             state === "expired"
-              ? "This scan is no longer available"
-              : state === "rate-limited"
-                ? "Rate limited"
-                : "Could not load this scan",
-          action: state === "expired" ? "Start a new scan" : "Try again",
-          onClick:
-            state === "expired"
-              ? () => {
-                  setActiveScanId(null);
-                  setStoredScan(null);
-                  setTargetLabel(null);
-                  document.getElementById("target-panel")?.focus();
+              ? {
+                  label: "Start a new scan",
+                  onClick: () => {
+                    setActiveScanId(null);
+                    setStoredScan(null);
+                    setTargetLabel(null);
+                    document.getElementById("target-panel")?.focus();
+                  },
                 }
-              : () => setRetryKey((key) => key + 1),
+              : { label: "Try again", onClick: () => setRetryKey((key) => key + 1) },
         }
       : null;
 
@@ -169,28 +201,13 @@ export function Playground() {
       >
         Playground
       </h1>
-      {notice !== null && (
-        <div
-          role="alert"
-          className="rounded-sm border border-notice-field bg-notice-field p-4 text-ink"
-        >
-          <h2 className="font-semibold">{notice.title}</h2>
-          <p className="mt-1">{error}</p>
-          <button
-            type="button"
-            onClick={notice.onClick}
-            className="mt-3 inline-flex min-h-11 items-center rounded-sm border border-ink px-4 py-2 text-sm font-semibold leading-5 text-ink hover:bg-raised"
-          >
-            {notice.action}
-          </button>
-        </div>
-      )}
       <div className="grid gap-6 lg:grid-cols-[520px_minmax(0,1fr)] lg:items-start">
         <div className="min-w-0">
           <TargetPanel
             scanning={scanning}
             stages={scan?.stages}
             onScanStarted={handleScanStarted}
+            onStartError={setStartError}
           />
         </div>
         <div
@@ -199,72 +216,99 @@ export function Playground() {
           tabIndex={-1}
           className="min-w-0 space-y-4"
         >
-          {state === "empty" && (
-            <section
-              aria-labelledby="how-a-scan-works"
-              className="rounded-sm border border-line bg-sunken p-4"
-            >
-              <h2 id="how-a-scan-works" className="font-semibold text-ink">
-                How a scan works
-              </h2>
-              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-5 text-ink-2">
-                <li>
-                  Pick a built-in fixture or paste a FastAPI file, then press{" "}
-                  <strong className="text-ink">Run security gate</strong>.
-                </li>
-                <li>
-                  Raksa runs five stages: recon finds routes and dangerous calls, attack sends
-                  real requests to a sandbox, remediation proposes a patch, verification runs
-                  it in a fresh sandbox, and ledger records the run.
-                </li>
-                <li>
-                  The result says what was exploited, what was fixed and how the fix was
-                  proven. A pass only means this run found no exploit.
-                </li>
-              </ol>
-            </section>
-          )}
-          {state === "empty" || state === "loading" ? (
+          {startNotice !== null ? (
             <>
-              {placeholder(
-                "Verdict",
-                state === "empty"
-                  ? "No verdict yet. Pick a fixture or paste a FastAPI file to start a scan."
-                  : "Loading the verdict…",
-                true,
-              )}
-              {placeholder(
-                "Trace",
-                state === "empty"
-                  ? "No trace yet. Pick a fixture or paste a FastAPI file to start a scan."
-                  : "Loading the trace…",
-                true,
-              )}
-            </>
-          ) : running && scan !== null ? (
-            <RunningPanel scan={scan} targetTitle={targetLabel} />
-          ) : showResult && scan !== null ? (
-            <>
-              <VerdictPanel
-                scan={scan}
-                onOpenReport={() => setReportOpen(true)}
-                onRunAgain={() => {
-                  setActiveScanId(null);
-                  setStoredScan(null);
-                  setTargetLabel(null);
-                  document.getElementById("target-panel")?.focus();
-                }}
-                modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
+              <Notice
+                kind={startNotice.kind}
+                body={startNotice.body}
+                waitSeconds={startNotice.waitSeconds}
+                action={startNotice.action}
               />
-              <TracePanel
-                scan={scan}
-                modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
-              />
+              {startNotice.kind === "limit" ? (
+                <CliCard
+                  title="Run it on your machine"
+                  command={startApiError?.fallback?.check}
+                />
+              ) : null}
             </>
           ) : (
             <>
-              {placeholder("Verdict", "No verdict to show.")}
-              {placeholder("Trace", "No trace to show.")}
+              {pollNotice !== null ? (
+                <Notice
+                  kind={pollNotice.kind}
+                  body={pollNotice.body}
+                  action={pollNotice.action}
+                />
+              ) : null}
+                {state === "empty" && (
+              <section
+                aria-labelledby="how-a-scan-works"
+                className="rounded-sm border border-line bg-sunken p-4"
+              >
+                <h2 id="how-a-scan-works" className="font-semibold text-ink">
+                  How a scan works
+                </h2>
+                <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-5 text-ink-2">
+                  <li>
+                    Pick a built-in fixture or paste a FastAPI file, then press{" "}
+                    <strong className="text-ink">Run security gate</strong>.
+                  </li>
+                  <li>
+                    Raksa runs five stages: recon finds routes and dangerous calls, attack sends
+                    real requests to a sandbox, remediation proposes a patch, verification runs
+                    it in a fresh sandbox, and ledger records the run.
+                  </li>
+                  <li>
+                    The result says what was exploited, what was fixed and how the fix was
+                    proven. A pass only means this run found no exploit.
+                  </li>
+                </ol>
+              </section>
+            )}
+            {state === "empty" || state === "loading" ? (
+              <>
+                {placeholder(
+                  "Verdict",
+                  state === "empty"
+                    ? "No verdict yet. Pick a fixture or paste a FastAPI file to start a scan."
+                    : "Loading the verdict…",
+                  true,
+                )}
+                {placeholder(
+                  "Trace",
+                  state === "empty"
+                    ? "No trace yet. Pick a fixture or paste a FastAPI file to start a scan."
+                    : "Loading the trace…",
+                  true,
+                )}
+              </>
+            ) : running && scan !== null ? (
+              <RunningPanel scan={scan} targetTitle={targetLabel} />
+            ) : showResult && scan !== null ? (
+              <>
+                <VerdictPanel
+                  scan={scan}
+                  onOpenReport={() => setReportOpen(true)}
+                  onRunAgain={() => {
+                    setActiveScanId(null);
+                    setStoredScan(null);
+                    setTargetLabel(null);
+                    document.getElementById("target-panel")?.focus();
+                  }}
+                  modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
+                />
+                <TracePanel
+                  scan={scan}
+                  modeLabel={scan.execution_mode ? modeLabels[scan.execution_mode] : undefined}
+                />
+                <CliCard title="Try the same check on your machine" />
+              </>
+            ) : (
+              <>
+                {placeholder("Verdict", "No verdict to show.")}
+                {placeholder("Trace", "No trace to show.")}
+              </>
+            )}
             </>
           )}
         </div>

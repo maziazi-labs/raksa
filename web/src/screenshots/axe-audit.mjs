@@ -1,4 +1,4 @@
-// Reproducible axe + responsive screenshot check for dashboard PRs.
+// Reproducible axe + responsive screenshot check for the dark-only dashboard.
 //
 // Run after `npm --prefix web run build`. No dependency is added to
 // web/package.json: pass the paths to an installed `axe-core` (axe.min.js) and
@@ -9,10 +9,11 @@
 //     --playwright /path/to/playwright-core/index.mjs \
 //     --chrome /path/to/chrome
 //
-// It serves web/dist with a mock API, runs axe (WCAG 2.0/2.1/2.2 A/AA +
-// best-practice) over empty, completed, degraded, rate-limited, expired,
-// error and loading states at 360/768/1440 px in light and dark schemes,
-// checks for horizontal overflow, and writes axe-report.json plus PNGs.
+// It serves web/dist with a mock API built from the recorded answers in
+// web/src/test/responses/, runs axe (WCAG 2.0/2.1/2.2 A/AA + best-practice)
+// over empty, running, patched, needs-review, stored-result and 429 states at
+// 360/390/768/1440 px, checks for horizontal overflow and CSP console errors,
+// and writes axe-report.json plus dark-only PNGs.
 
 import fs from "node:fs";
 import http from "node:http";
@@ -28,6 +29,7 @@ const args = Object.fromEntries(
 
 const OUT = path.resolve(args.out ?? path.dirname(new URL(import.meta.url).pathname));
 const DIST = path.resolve(new URL("../../dist", import.meta.url).pathname);
+const RESPONSES = path.resolve(new URL("../test/responses", import.meta.url).pathname);
 const CHROME = args.chrome ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
 function requireArg(name) {
@@ -41,6 +43,17 @@ function requireArg(name) {
 const { chromium } = await import(pathToFileURL(path.resolve(requireArg("playwright"))).href);
 const AXE = path.resolve(requireArg("axe"));
 
+function recorded(name) {
+  return JSON.parse(fs.readFileSync(path.join(RESPONSES, `${name}.json`), "utf8")).response;
+}
+
+const PATCHED = recorded("patched");
+const NEEDS_REVIEW = recorded("patch-rejected");
+const STORED_RESULT = recorded("budget-used-up");
+const VERSION = "1.0.0";
+const FALLBACK_CHECK =
+  `uvx --from "git+https://github.com/maziazi-labs/raksa.git@v${VERSION}" raksa check .`;
+
 const FIXTURES = [
   {
     id: "idor-invoice",
@@ -51,53 +64,28 @@ const FIXTURES = [
   },
 ];
 
-const COMPLETED = {
-  scan_id: "scan-1",
-  status: "COMPLETED",
-  execution_mode: "LIVE_DOCKER_SANDBOX",
-  verdict: "PATCHED_VERIFIED",
-  oracle_result: {
-    boot_ok: true,
-    health_status: 200,
-    exploit_blocked: true,
-    canary_leaked: false,
-    smoke_tests_passed: true,
-    promoted_smoke_count: 2,
-  },
-  stages: [
-    { stage: "recon", status: "COMPLETED", latency_ms: 120, model: "claude-sonnet", input_tokens: 410, output_tokens: 90 },
-    { stage: "attack", status: "COMPLETED", latency_ms: 480, model: "claude-sonnet", input_tokens: 820, output_tokens: 140 },
-    { stage: "remediation", status: "COMPLETED", latency_ms: 310, model: "claude-sonnet", input_tokens: 730, output_tokens: 180 },
-    { stage: "verification", status: "COMPLETED", latency_ms: 260, model: "claude-sonnet", input_tokens: 610, output_tokens: 110 },
-    { stage: "ledger", status: "COMPLETED", latency_ms: 12 },
-  ],
-  impact_card: {
-    risk_plain_english: "One tenant can read another tenant's invoice because the invoice id is not checked against the caller.",
-    sandbox_proof_summary: "The sandbox read the note belonging to a different tenant.",
-    why_fix_is_safe: "Checking ownership before returning the row leaves the ordinary invoice view unchanged.",
-  },
-  transcripts: [
-    { phase: "exploit", request: { method: "GET", path: "/invoices/2" }, status: 200, headers: { "content-type": "application/json" }, body: '{"note":"<img onerror=alert(1)>"}' },
-    { phase: "verify", request: { method: "GET", path: "/invoices/2" }, status: 403, headers: { "content-type": "application/json" }, body: '{"detail":"forbidden"}' },
-  ],
-  unresolved_sinks: [{ file: "app.py", line: 6, call: "db.execute(query)", vuln_class: "idor" }],
-  unified_diff: "--- a/app.py\n+++ b/app.py\n@@ -4,5 +4,7 @@\n @app.get(\"/invoices/{id}\")\n-def read(id: int):\n-    return db.execute(f\"SELECT * FROM invoices WHERE id = {id}\")\n+def read(id: int, user=Depends(current_user)):\n+    return db.execute(\"SELECT * FROM invoices WHERE id = ? AND owner = ?\", (id, user.id))\n",
+const RUNNING = {
+  ...PATCHED,
+  status: "RUNNING",
+  verdict: null,
+  stages: PATCHED.stages.slice(0, 2).map((stage, index) => ({
+    ...stage,
+    status: index === 0 ? "COMPLETED" : "RUNNING",
+  })),
 };
 
-const DEGRADED = {
-  ...COMPLETED,
-  execution_mode: "DEGRADED_STATIC_ONLY",
-  degraded_reason: "SANDBOX_UNAVAILABLE",
-  verdict: "ERROR_DEGRADED",
-  stages: [{ stage: "recon", status: "COMPLETED" }, { stage: "attack", status: "FAILED", detail: "No sandbox was available." }],
-  impact_card: null,
-  transcripts: [],
-  unresolved_sinks: [],
-  unified_diff: null,
-};
+const SCENARIOS = [
+  { name: "empty", wait: "How a scan works" },
+  { name: "running", wait: "Running the gate on Invoice IDOR" },
+  { name: "patched", wait: "Exploit proven, verified patch ready" },
+  { name: "needs-review", wait: "Exploit confirmed, patch incomplete" },
+  { name: "stored-result", wait: "Stored result" },
+  { name: "429", wait: "Rate limited" },
+];
 
+const WIDTHS = [360, 390, 768, 1440];
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-let scenario = "completed";
+let scenario = "empty";
 let server;
 
 try {
@@ -116,15 +104,32 @@ try {
       });
       return;
     }
+    if (url.pathname === "/api/v1/health") {
+      return send(200, {
+        status: "ok",
+        version: VERSION,
+        execution_modes: { LIVE_DOCKER_SANDBOX: "Ran in a local Docker container." },
+      });
+    }
     if (url.pathname === "/api/v1/fixtures") return send(200, FIXTURES);
-    if (url.pathname === "/api/v1/scans" && req.method === "POST") return send(202, { scan_id: "scan-1", status: "QUEUED", stages: [] });
+    if (url.pathname === "/api/v1/scans" && req.method === "POST") {
+      if (scenario === "stored-result") return send(200, STORED_RESULT);
+      if (scenario === "429") {
+        return send(
+          429,
+          {
+            detail: "the daily scan budget is used up; try again later",
+            fallback: { check: FALLBACK_CHECK },
+          },
+          { "Retry-After": "5" },
+        );
+      }
+      return send(202, { scan_id: PATCHED.scan_id, status: "QUEUED", stages: [] });
+    }
     if (url.pathname.startsWith("/api/v1/scans/")) {
-      if (scenario === "loading") return;
-      if (scenario === "rate-limited") return send(429, { detail: "slow down" }, { "Retry-After": "5" });
-      if (scenario === "expired") return send(404, { detail: "unknown scan" });
-      if (scenario === "error") return send(503, { detail: "service unavailable" });
-      if (scenario === "degraded") return send(200, DEGRADED);
-      return send(200, COMPLETED);
+      if (scenario === "running") return send(200, RUNNING);
+      if (scenario === "needs-review") return send(200, NEEDS_REVIEW);
+      return send(200, PATCHED);
     }
     const file = path.join(DIST, url.pathname === "/" ? "/index.html" : url.pathname);
     if (!file.startsWith(DIST) || !fs.existsSync(file)) return send(404, { detail: "not found" });
@@ -136,49 +141,59 @@ try {
 
   const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox"] });
   const report = [];
-  for (const name of ["empty", "completed", "degraded", "rate-limited", "expired", "error", "loading"]) {
-    for (const scheme of ["light", "dark"]) {
-      for (const width of [360, 768, 1440]) {
-        await fetch(`${base}/__state`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scenario: name }),
-        });
-        const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme });
-        const page = await context.newPage();
-        await page.goto(base, { waitUntil: "networkidle" });
-        if (name !== "empty") {
-          await page.getByRole("button", { name: /Invoice IDOR/ }).click();
-          await page.getByRole("button", { name: "Run security gate" }).click();
-          await page.waitForTimeout(1300);
+  for (const { name, wait } of SCENARIOS) {
+    for (const width of WIDTHS) {
+      await fetch(`${base}/__state`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: name }),
+      });
+      const context = await browser.newContext({
+        viewport: { width, height: 900 },
+        colorScheme: "dark",
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      const cspErrors = [];
+      page.on("console", (message) => {
+        if (message.type() === "error" && /content security policy|csp/i.test(message.text())) {
+          cspErrors.push(message.text());
         }
-        const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
-        if (isDark !== (scheme === "dark")) await page.getByRole("button", { name: "Dark mode" }).click();
-        await page.addScriptTag({ path: AXE });
-        const result = await page.evaluate(() =>
-          window.axe.run(document, {
-            runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] },
-          }),
-        );
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        report.push({
-          scenario: name,
-          scheme,
-          width,
-          violations: result.violations.map((v) => ({ impact: v.impact, id: v.id, nodes: v.nodes.length })),
-          horizontalOverflowPx: overflow,
-        });
-        if (name === "completed" || name === "empty") {
-          await page.screenshot({ path: path.join(OUT, `${name}-${width}-${scheme}.png`), fullPage: true });
-        }
-        await context.close();
+      });
+      await page.goto(`${base}/#/playground`, { waitUntil: "networkidle" });
+      if (name !== "empty") {
+        await page.getByRole("button", { name: /Invoice IDOR/ }).click();
+        await page.getByRole("button", { name: "Run security gate" }).click();
+        await page.getByText(wait).first().waitFor({ timeout: 10000 });
+      } else {
+        await page.getByText(wait).first().waitFor({ timeout: 10000 });
       }
+      await page.addScriptTag({ path: AXE });
+      const result = await page.evaluate(() =>
+        window.axe.run(document, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] },
+        }),
+      );
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      report.push({
+        scenario: name,
+        width,
+        violations: result.violations.map((v) => ({ impact: v.impact, id: v.id, nodes: v.nodes.length })),
+        horizontalOverflowPx: overflow,
+        cspErrors,
+      });
+      await page.screenshot({ path: path.join(OUT, `${name}-${width}.png`), fullPage: true });
+      await context.close();
     }
   }
   await browser.close();
   fs.writeFileSync(path.join(OUT, "axe-report.json"), JSON.stringify(report, null, 2) + "\n");
-  const failed = report.filter((r) => r.violations.length > 0 || r.horizontalOverflowPx > 0);
-  console.log(`${report.length} checks, ${failed.length} with violations or overflow`);
+  const failed = report.filter(
+    (r) => r.violations.length > 0 || r.horizontalOverflowPx > 0 || r.cspErrors.length > 0,
+  );
+  console.log(`${report.length} checks, ${failed.length} with violations, overflow or CSP errors`);
   if (failed.length > 0) {
     console.log(JSON.stringify(failed, null, 2));
     process.exitCode = 1;

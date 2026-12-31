@@ -1,296 +1,170 @@
 [
   {
     "scenario": "empty",
-    "scheme": "light",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
     "scenario": "empty",
-    "scheme": "light",
-    "width": 768,
+    "width": 390,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
     "scenario": "empty",
-    "scheme": "light",
-    "width": 1440,
+    "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
     "scenario": "empty",
-    "scheme": "dark",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "empty",
-    "scheme": "dark",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "empty",
-    "scheme": "dark",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "light",
+    "scenario": "running",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "light",
+    "scenario": "running",
+    "width": 390,
+    "violations": [],
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
+  },
+  {
+    "scenario": "running",
     "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "light",
+    "scenario": "running",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "dark",
+    "scenario": "patched",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "dark",
+    "scenario": "patched",
+    "width": 390,
+    "violations": [],
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
+  },
+  {
+    "scenario": "patched",
     "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "completed",
-    "scheme": "dark",
+    "scenario": "patched",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "light",
+    "scenario": "needs-review",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "light",
+    "scenario": "needs-review",
+    "width": 390,
+    "violations": [],
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
+  },
+  {
+    "scenario": "needs-review",
     "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "light",
+    "scenario": "needs-review",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "dark",
+    "scenario": "stored-result",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "dark",
+    "scenario": "stored-result",
+    "width": 390,
+    "violations": [],
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
+  },
+  {
+    "scenario": "stored-result",
     "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "degraded",
-    "scheme": "dark",
+    "scenario": "stored-result",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "rate-limited",
-    "scheme": "light",
+    "scenario": "429",
     "width": 360,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "rate-limited",
-    "scheme": "light",
+    "scenario": "429",
+    "width": 390,
+    "violations": [],
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
+  },
+  {
+    "scenario": "429",
     "width": 768,
     "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   },
   {
-    "scenario": "rate-limited",
-    "scheme": "light",
+    "scenario": "429",
     "width": 1440,
     "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "rate-limited",
-    "scheme": "dark",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "rate-limited",
-    "scheme": "dark",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "rate-limited",
-    "scheme": "dark",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "light",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "light",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "light",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "dark",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "dark",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "expired",
-    "scheme": "dark",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "light",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "light",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "light",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "dark",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "dark",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "error",
-    "scheme": "dark",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "light",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "light",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "light",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "dark",
-    "width": 360,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "dark",
-    "width": 768,
-    "violations": [],
-    "horizontalOverflowPx": 0
-  },
-  {
-    "scenario": "loading",
-    "scheme": "dark",
-    "width": 1440,
-    "violations": [],
-    "horizontalOverflowPx": 0
+    "horizontalOverflowPx": 0,
+    "cspErrors": []
   }
 ]

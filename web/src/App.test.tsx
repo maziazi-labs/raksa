@@ -4,7 +4,14 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FIXTURES_URL } from "./panels/Target";
 import type { FixtureSummary } from "./panels/Target";
 import type { ScanResponse } from "./api/schema";
+import budgetUsedUpRaw from "./test/responses/budget-used-up.json?raw";
+import patchedRaw from "./test/responses/patched.json?raw";
 import { App } from "./App";
+
+const VERSION_COMMAND =
+  'uvx --from "git+https://github.com/maziazi-labs/raksa.git@v1.0.0" raksa check .';
+const RECORDED_PATCHED = (JSON.parse(patchedRaw) as { response: ScanResponse }).response;
+const RECORDED_BUDGET = (JSON.parse(budgetUsedUpRaw) as { response: ScanResponse }).response;
 
 const FIXTURES: FixtureSummary[] = [
   {
@@ -46,6 +53,13 @@ function fakeServer(options: FakeServerOptions = {}) {
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === FIXTURES_URL) return jsonResponse(FIXTURES);
+    if (url === "/api/v1/health") {
+      return jsonResponse({
+        status: "ok",
+        version: "1.0.0",
+        execution_modes: { LIVE_DOCKER_SANDBOX: "Ran in a local Docker container." },
+      });
+    }
     if (url === "/api/v1/scans" && init?.method === "POST") {
       return options.submit ? options.submit() : jsonResponse(QUEUED, 202);
     }
@@ -345,13 +359,88 @@ test("shows an error state and retries on demand", async () => {
   expect(await screen.findByRole("heading", { name: "No exploit confirmed" })).toBeTruthy();
 });
 
-test("is dark only: no theme toggle and no stored preference written", () => {
+test("is dark only: no theme toggle, no dark class and no stored preference written", () => {
   fakeServer();
   window.localStorage.clear();
   const setItem = vi.spyOn(Storage.prototype, "setItem");
   render(<App />);
   expect(screen.queryByRole("button", { name: /dark mode/i })).toBeNull();
-  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
   expect(window.localStorage.length).toBe(0);
   expect(setItem).not.toHaveBeenCalled();
+});
+
+test("shows a stored result notice above the verdict and the versioned CLI card under it", async () => {
+  fakeServer({ submit: () => jsonResponse(RECORDED_BUDGET, 200) });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Invoice IDOR/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
+
+  const notice = (await screen.findByText("Stored result")).closest('[role="status"]');
+  expect(notice).not.toBeNull();
+  expect(notice?.textContent).toContain("Stored result");
+  expect(notice?.textContent).toContain(RECORDED_BUDGET.review_reason);
+  const verdict = screen.getByRole("heading", {
+    name: "Exploit proven, verified patch ready",
+  });
+  expect(
+    Boolean(notice && (notice.compareDocumentPosition(verdict) & Node.DOCUMENT_POSITION_FOLLOWING)),
+  ).toBe(true);
+  expect(await screen.findByText(VERSION_COMMAND)).toBeTruthy();
+});
+
+test("shows the rate-limited notice, wait time and fallback.check from a 429", async () => {
+  const fallback =
+    'uvx --from "git+https://github.com/maziazi-labs/raksa.git@v1.0.0" raksa check .';
+  fakeServer({
+    submit: () =>
+      jsonResponse(
+        {
+          detail: "the daily scan budget is used up; try again later",
+          fallback: { check: fallback },
+        },
+        429,
+        { "Retry-After": "5" },
+      ),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Invoice IDOR/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Rate limited");
+  expect(alert.textContent).toContain("the daily scan budget is used up; try again later");
+  expect(alert.textContent).toContain("Try again in 5 seconds.");
+  expect(screen.getByText(fallback)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("shows the secret notice for a 422 from pasted code", async () => {
+  const detail = "the pasted code contains a credential-shaped secret; remove it before scanning";
+  fakeServer({ submit: () => jsonResponse({ detail }, 422) });
+  render(<App />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "sk-secret" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Remove the secret first");
+  expect(alert.textContent).toContain(detail);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("shows the versioned CLI card under a finished recorded result", async () => {
+  fakeServer({
+    submit: () => jsonResponse({ ...RECORDED_PATCHED, status: "QUEUED", stages: [] }, 202),
+    poll: () => jsonResponse(RECORDED_PATCHED),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Invoice IDOR/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
+  expect(
+    await screen.findByRole("heading", { name: "Exploit proven, verified patch ready" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Try the same check on your machine" })).toBeTruthy();
+  expect(await screen.findByText(VERSION_COMMAND)).toBeTruthy();
 });

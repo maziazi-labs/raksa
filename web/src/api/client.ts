@@ -21,6 +21,12 @@ export function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
+/** Local commands the API sends with a rejection, pinned to its version. */
+export interface CliFallback {
+  check?: string;
+  gate?: string;
+}
+
 export interface ApiErrorOptions {
   /** The HTTP status, or `null` when the request never got a response. */
   status?: number | null;
@@ -28,18 +34,26 @@ export interface ApiErrorOptions {
   retryAfterSeconds?: number | null;
   /** Whether polling should retry. Defaults to `isRetryableStatus(status)`. */
   retryable?: boolean;
+  /** The raw `detail` from the API body, when there was one. */
+  detail?: string | null;
+  /** The `fallback` from the API body, when it held valid commands. */
+  fallback?: CliFallback | null;
 }
 
 export class ApiError extends Error {
   readonly status: number | null;
   readonly retryAfterSeconds: number | null;
   readonly retryable: boolean;
+  readonly detail: string | null;
+  readonly fallback: CliFallback | null;
 
   constructor(message: string, options: ApiErrorOptions = {}) {
     super(message);
     this.name = "ApiError";
     this.status = options.status ?? null;
     this.retryAfterSeconds = options.retryAfterSeconds ?? null;
+    this.detail = options.detail ?? null;
+    this.fallback = options.fallback ?? null;
     this.retryable =
       options.retryable ??
       (this.status !== null ? isRetryableStatus(this.status) : true);
@@ -72,6 +86,11 @@ export function parseRetryAfter(
   return Math.max(0, Math.ceil((date - now) / 1000));
 }
 
+/** Human wait time from `Retry-After`, for a notice body. */
+export function retryAfterText(seconds: number): string {
+  return seconds === 1 ? "Try again in 1 second." : `Try again in ${seconds} seconds.`;
+}
+
 function secondsText(seconds: number): string {
   return seconds === 1 ? "1 second" : `${seconds} seconds`;
 }
@@ -96,30 +115,51 @@ function messageFor(
   return `The request failed with status ${status}.`;
 }
 
-async function readDetail(response: Response): Promise<string | null> {
+interface ErrorBody {
+  detail: string | null;
+  fallback: CliFallback | null;
+}
+
+/** `api/limits.py` sends `{detail, fallback: {check, gate}}` on a 429. */
+function readFallback(value: unknown): CliFallback | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const fallback: CliFallback = {};
+  if (typeof record.check === "string" && record.check.trim() !== "") {
+    fallback.check = record.check;
+  }
+  if (typeof record.gate === "string" && record.gate.trim() !== "") {
+    fallback.gate = record.gate;
+  }
+  return fallback.check !== undefined || fallback.gate !== undefined ? fallback : null;
+}
+
+async function readErrorBody(response: Response): Promise<ErrorBody> {
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return null;
+    return { detail: null, fallback: null };
   }
-  if (body === null || typeof body !== "object" || !("detail" in body)) {
-    return null;
+  if (body === null || typeof body !== "object") {
+    return { detail: null, fallback: null };
   }
-  const detail = (body as { detail: unknown }).detail;
-  if (typeof detail === "string" && detail.trim() !== "") return detail;
+  const record = body as { detail?: unknown; fallback?: unknown };
+  let detail: string | null = null;
+  const raw = record.detail;
+  if (typeof raw === "string" && raw.trim() !== "") detail = raw;
   // FastAPI answers a validation error with a list of {loc, msg, type}.
-  if (Array.isArray(detail)) {
-    const messages = detail
+  if (Array.isArray(raw)) {
+    const messages = raw
       .map((item) =>
         item !== null && typeof item === "object" && "msg" in item
           ? String((item as { msg: unknown }).msg)
           : null,
       )
       .filter((item): item is string => item !== null && item !== "");
-    if (messages.length > 0) return messages.join("; ");
+    if (messages.length > 0) detail = messages.join("; ");
   }
-  return null;
+  return { detail, fallback: readFallback(record.fallback) };
 }
 
 async function request<T>(path: string, init: RequestInit): Promise<T> {
@@ -133,10 +173,12 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"));
-    const detail = await readDetail(response);
+    const { detail, fallback } = await readErrorBody(response);
     throw new ApiError(messageFor(response.status, retryAfterSeconds, detail), {
       status: response.status,
       retryAfterSeconds,
+      detail,
+      fallback,
     });
   }
   try {

@@ -26,10 +26,6 @@ export function App() {
   const previousLocation = useRef(locationKey);
 
   useEffect(() => {
-    document.documentElement.classList.add("dark");
-  }, []);
-
-  useEffect(() => {
     if (previousLocation.current === locationKey) return;
     previousLocation.current = locationKey;
     document.getElementById("page-heading")?.focus();
