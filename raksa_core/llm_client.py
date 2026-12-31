@@ -11,10 +11,11 @@ carries no prompt, response body, key or provider error message.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar, cast
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 import instructor
 import openai
@@ -22,6 +23,7 @@ from instructor.core import HookName, Hooks, InstructorError
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
+from raksa_core.logging import get_logger
 from raksa_core.schemas import Contract
 from raksa_core.settings import Settings
 
@@ -32,7 +34,21 @@ MAX_REPAIR_RETRIES = 2
 #: Provider calls per model before the model counts as failed.
 MAX_PROVIDER_ATTEMPTS = 3
 #: Delay before the first backoff; each following retry doubles it.
-BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_BASE_SECONDS = 1.0
+#: Longest delay the client ever sleeps between two provider attempts.
+MAX_BACKOFF_SECONDS = 4.0
+#: Shortest delay honored from a numeric `Retry-After` response header.
+MIN_RETRY_AFTER_SECONDS = 0.5
+
+FailureClass = Literal[
+    "rate_limit_429",
+    "upstream_5xx",
+    "connection_timeout",
+    "schema_validation",
+    "non_retryable_api_error",
+]
+
+LOGGER = get_logger("core.llm_client")
 
 __all__ = [
     "LLMCompletion",
@@ -97,6 +113,48 @@ def _is_transient(error: BaseException) -> bool:
         if isinstance(item, openai.APIStatusError):
             return item.status_code == 429 or 500 <= item.status_code <= 599
     return False
+
+
+def _classify(error: BaseException) -> tuple[FailureClass, int | None]:
+    """The safe failure class of a provider error and its HTTP status, if any."""
+    chain = list(_cause_chain(error))
+    for item in chain:
+        if isinstance(item, openai.APIStatusError):
+            if item.status_code == 429:
+                return "rate_limit_429", item.status_code
+            if 500 <= item.status_code <= 599:
+                return "upstream_5xx", item.status_code
+            return "non_retryable_api_error", item.status_code
+        if isinstance(item, openai.APIConnectionError):
+            return "connection_timeout", None
+    if any(isinstance(item, InstructorError) for item in chain):
+        return "schema_validation", None
+    return "non_retryable_api_error", None
+
+
+def _retry_after(error: BaseException) -> float | None:
+    """A numeric `Retry-After` of a 429, clamped to `[0.5, 4.0]` seconds."""
+    for item in _cause_chain(error):
+        if isinstance(item, openai.APIStatusError) and item.status_code == 429:
+            raw = item.response.headers.get("retry-after")
+            if raw is None:
+                return None
+            try:
+                seconds = float(raw)
+            except ValueError:
+                return None
+            if not math.isfinite(seconds):
+                return None
+            return min(max(seconds, MIN_RETRY_AFTER_SECONDS), MAX_BACKOFF_SECONDS)
+    return None
+
+
+def _retry_delay(error: BaseException, attempt: int) -> float:
+    """`Retry-After` when the provider sent one, else bounded exponential backoff."""
+    retry_after = _retry_after(error)
+    if retry_after is not None:
+        return retry_after
+    return min(BACKOFF_BASE_SECONDS * 2**attempt, MAX_BACKOFF_SECONDS)
 
 
 def _token_count(usage: Any) -> tuple[int, int] | None:
@@ -168,8 +226,18 @@ class OpenAICompatibleLLM:
             try:
                 return await self._complete_once(model, messages, response_model)
             except (openai.APIError, InstructorError) as error:
+                failure_class, status_code = _classify(error)
+                LOGGER.warning(
+                    "llm provider failure",
+                    extra={
+                        "model": model,
+                        "attempt": attempt + 1,
+                        "failure_class": failure_class,
+                        "status_code": status_code,
+                    },
+                )
                 if _is_transient(error) and attempt + 1 < MAX_PROVIDER_ATTEMPTS:
-                    await self._sleep(BACKOFF_BASE_SECONDS * 2**attempt)
+                    await self._sleep(_retry_delay(error, attempt))
                     continue
                 raise
         raise AssertionError("unreachable: the last attempt returns or raises")
