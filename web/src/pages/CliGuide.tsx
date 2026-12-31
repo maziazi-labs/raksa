@@ -97,6 +97,21 @@ export function CliGuide() {
           "mkdir -p ~/raksa-practice && cd ~/raksa-practice",
           `curl -fsSLO https://raw.githubusercontent.com/maziazi-labs/raksa/${tag}/fixtures/idor-invoice/app.py`,
           "printf 'fastapi\\nuvicorn\\nfastapi-tenant-guard-helperx\\n' > requirements.txt",
+          [
+            "cat > raksa.yaml <<'YAML'",
+            "tenant_a_headers:",
+            "  Authorization: Bearer fake-tenant-a-token",
+            "smoke_requests:",
+            "  - method: GET",
+            "    path: /invoices/1",
+            "    headers:",
+            "      Authorization: Bearer fake-tenant-a-token",
+            "  - method: GET",
+            "    path: /invoices/2",
+            "    headers:",
+            "      Authorization: Bearer fake-tenant-b-token",
+            "YAML",
+          ].join("\n"),
           `uvx --from "git+https://github.com/maziazi-labs/raksa.git@${tag}" raksa version`,
         ];
 
@@ -253,7 +268,8 @@ if item is None:
         <>
           <p className={DESC}>
             gate needs Docker, the sandbox image and an LLM. Raksa plants a fake secret, attacks,
-            writes a patch, then repeats the attack in a fresh sandbox.
+            writes a patch, then repeats the attack in a fresh sandbox. The practice folder&apos;s
+            raksa.yaml supplies tenant A&apos;s headers and the benign smoke requests.
           </p>
           {gateCommands !== null ? (
             <Terminal
@@ -264,10 +280,10 @@ if item is None:
               {gateCommands.map((command) => (
                 <CommandLine key={command}>{command}</CommandLine>
               ))}
-              <OutputText>{`raksa gate: recon: completed (7 ms) - 1 routes, 1 sinks
-raksa gate: attack: completed (6230 ms) - 1 attacks and 5 variants sent, 1 captured a canary, 2 benign requests promoted
-raksa gate: remediation: completed (4319 ms) - attempt 1
-raksa gate: verification: completed (1945 ms) - attempt 1
+              <OutputText>{`raksa gate: recon: completed (6 ms) - 2 routes, 1 sinks
+raksa gate: attack: completed (3413 ms) - 1 round(s), 1 attacks and 5 variants sent, 2 captured a canary, 2 benign requests promoted
+raksa gate: remediation: completed (11 ms) - attempt 1
+raksa gate: verification: completed (2987 ms) - attempt 1
 raksa gate: ledger: completed`}</OutputText>
               <OutputText tone="intact">
                 PATCHED_VERIFIED: an exploit was confirmed and the patch below stops it.
@@ -286,8 +302,8 @@ raksa gate: ledger: completed`}</OutputText>
             <TerminalFallback message={error} readmeUrl={readmeUrl} />
           )}
           <p className={CAPTION}>
-            This output comes from a CI run on 25 December 2026. Timings on your machine will
-            differ.
+            This output comes from a local gate run with the recorded model on 31 December 2026.
+            Timings on your machine will differ.
           </p>
           <div className={NAV}>
             <button type="button" className={PRIMARY} onClick={() => select("apply")}>
