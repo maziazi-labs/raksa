@@ -316,8 +316,8 @@ class ReplayScanService(ScanService):
                 )
             }
         )
-        self._scans[replayed.scan_id] = replayed
-        self._scans.move_to_end(replayed.scan_id)
+        if replayed.scan_id not in self._scans:
+            self._scans[replayed.scan_id] = replayed
         return replayed
 
 
