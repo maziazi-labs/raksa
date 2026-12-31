@@ -24,6 +24,9 @@
 !/.github/**/*.md
 !/docs/public/**/*.md
 
+# Design reference lives in the main checkout, not in feature worktrees.
+/design/
+
 # Working documents in other formats
 *.docx
 *.pptx
