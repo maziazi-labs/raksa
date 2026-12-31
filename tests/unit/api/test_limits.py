@@ -13,10 +13,13 @@ from fastapi.testclient import TestClient
 from api import scans as scans_module
 from api.limits import (
     CUSTOM_SCANS_PER_HOUR,
+    DAILY_CUSTOM_BUDGET,
+    DAILY_FIXTURE_BUDGET,
     FIXTURE_SCANS_PER_HOUR,
     MAX_REQUEST_BODY_BYTES,
     REJECTED_SCANS_PER_HOUR,
     REPLAY_NOTE,
+    REPLAY_NOTE_SURGE,
     SECURITY_HEADERS,
     LimitsConfig,
     ReplayScanService,
@@ -27,10 +30,13 @@ from api.scans import ScanEngine, ScanRequest
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import StructuredLLM
 from raksa_core.sandbox.docker_runner import DockerRunner
-from raksa_core.schemas import DualOracleResult, ScanResponse, StageTrace, Verdict
+from raksa_core.schemas import DualOracleResult, ScanResponse, Verdict
 from raksa_core.settings import Settings
 
 FIXTURE = load_fixture(Path(__file__).resolve().parents[3] / "fixtures" / "idor-invoice")
+BENIGN_FIXTURE = load_fixture(
+    Path(__file__).resolve().parents[3] / "fixtures" / "benign-admin-route"
+)
 BUNDLE = {"files": {"app.py": "print('x')"}, "entry_file": "app.py"}
 DEMO_SETTINGS = Settings(_env_file=None, public_demo=True, total_scan_timeout_seconds=60)
 
@@ -55,12 +61,7 @@ class FakeGate:
 
     async def __call__(self, bundle: Any, **kwargs: Any) -> ScanResponse:
         self.calls.append({"bundle": bundle, **kwargs})
-        return ScanResponse(
-            scan_id=kwargs["scan_id"],
-            status="COMPLETED",
-            verdict="PASS_NO_EXPLOIT_CONFIRMED",
-            stages=[StageTrace(stage="recon", status="COMPLETED")],
-        )
+        return completed_scan(kwargs["scan_id"], "PATCHED_VERIFIED")
 
 
 @pytest.fixture
@@ -337,7 +338,7 @@ def test_the_fixture_limit_is_30_per_hour(gate: FakeGate) -> None:
 def test_a_malformed_scan_payload_is_rate_limited_without_using_the_daily_budget(
     gate: FakeGate,
 ) -> None:
-    app = make_app(limits=LimitsConfig(daily_scan_budget=1))
+    app = make_app(limits=LimitsConfig(daily_custom_budget=1))
     malformed = {"bundle": BUNDLE, "fixture_id": FIXTURE.spec.id}
     with TestClient(app, client=("203.0.113.40", 40000)) as client:
         rejected = [
@@ -357,7 +358,7 @@ def test_a_malformed_scan_payload_is_rate_limited_without_using_the_daily_budget
 
 
 def test_the_daily_budget_replays_a_stored_fixture_result(gate: FakeGate) -> None:
-    app = make_app(limits=LimitsConfig(daily_scan_budget=1))
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=1, daily_custom_budget=0))
     # A trusted proxy and three client addresses prove the budget is global across IPs.
     with TestClient(app, client=("127.0.0.1", 40000)) as client:
         first = client.post(
@@ -426,9 +427,11 @@ class VerdictGate:
         return completed_scan(kwargs["scan_id"], self.verdicts.pop(0))
 
 
-async def replay_service(monkeypatch: pytest.MonkeyPatch, gate: VerdictGate) -> ReplayScanService:
+async def replay_service(
+    monkeypatch: pytest.MonkeyPatch, gate: VerdictGate, fixture: Any = FIXTURE
+) -> ReplayScanService:
     monkeypatch.setattr(scans_module, "run_gate", gate)
-    service = ReplayScanService(DEMO_SETTINGS, make_engine(), fixtures={FIXTURE.spec.id: FIXTURE})
+    service = ReplayScanService(DEMO_SETTINGS, make_engine(), fixtures={fixture.spec.id: fixture})
     await service.start()
     return service
 
@@ -444,29 +447,70 @@ async def run_fixture_scan(service: ReplayScanService, fixture_id: str) -> ScanR
     raise AssertionError("the scan never finished")
 
 
-@pytest.mark.parametrize("verdict", ["PATCHED_VERIFIED", "PASS_NO_EXPLOIT_CONFIRMED"])
+@pytest.mark.parametrize(
+    ("fixture", "verdict"),
+    [
+        (FIXTURE, "PATCHED_VERIFIED"),
+        (BENIGN_FIXTURE, "PASS_NO_EXPLOIT_CONFIRMED"),
+    ],
+)
 async def test_a_clean_fixture_verdict_is_remembered(
-    monkeypatch: pytest.MonkeyPatch, verdict: Verdict
+    monkeypatch: pytest.MonkeyPatch, fixture: Any, verdict: Verdict
 ) -> None:
     gate = VerdictGate(verdict)
-    service = await replay_service(monkeypatch, gate)
+    service = await replay_service(monkeypatch, gate, fixture)
     try:
-        scan = await run_fixture_scan(service, FIXTURE.spec.id)
+        scan = await run_fixture_scan(service, fixture.spec.id)
     finally:
         await service.stop()
 
-    stored = service.replay(FIXTURE.spec.id)
+    stored = service.replay(fixture.spec.id)
     assert stored is not None
     assert stored.scan_id == scan.scan_id
     assert stored.verdict == verdict
     assert service._fixture_of_scan == {}
 
 
+async def test_a_prebaked_snapshot_is_available_before_any_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = VerdictGate()
+    service = await replay_service(monkeypatch, gate)
+    try:
+        stored = service.replay(FIXTURE.spec.id)
+    finally:
+        await service.stop()
+
+    assert stored is not None
+    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.status == "COMPLETED"
+    assert stored.verdict == FIXTURE.spec.expected_verdict
+    assert gate.calls == []
+
+
+async def test_a_scan_with_another_clean_verdict_does_not_overwrite_the_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `idor-invoice` expects PATCHED_VERIFIED, so a PASS must not become its replay.
+    gate = VerdictGate("PASS_NO_EXPLOIT_CONFIRMED")
+    service = await replay_service(monkeypatch, gate)
+    try:
+        mismatched = await run_fixture_scan(service, FIXTURE.spec.id)
+    finally:
+        await service.stop()
+
+    stored = service.replay(FIXTURE.spec.id)
+    assert stored is not None
+    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.verdict == FIXTURE.spec.expected_verdict
+    assert mismatched.scan_id != stored.scan_id
+
+
 @pytest.mark.parametrize("verdict", ["ERROR_DEGRADED", "NEEDS_HUMAN_REVIEW"])
 async def test_a_transient_verdict_does_not_overwrite_a_clean_replay(
     monkeypatch: pytest.MonkeyPatch, verdict: Verdict
 ) -> None:
-    gate = VerdictGate("PASS_NO_EXPLOIT_CONFIRMED", verdict)
+    gate = VerdictGate("PATCHED_VERIFIED", verdict)
     service = await replay_service(monkeypatch, gate)
     try:
         clean = await run_fixture_scan(service, FIXTURE.spec.id)
@@ -478,7 +522,7 @@ async def test_a_transient_verdict_does_not_overwrite_a_clean_replay(
     stored = service.replay(FIXTURE.spec.id)
     assert stored is not None
     assert stored.scan_id == clean.scan_id
-    assert stored.verdict == "PASS_NO_EXPLOIT_CONFIRMED"
+    assert stored.verdict == "PATCHED_VERIFIED"
     assert service._fixture_of_scan == {}
 
 
@@ -489,12 +533,208 @@ async def test_a_transient_verdict_alone_is_not_remembered(
     gate = VerdictGate(verdict)
     service = await replay_service(monkeypatch, gate)
     try:
-        await run_fixture_scan(service, FIXTURE.spec.id)
+        transient = await run_fixture_scan(service, FIXTURE.spec.id)
     finally:
         await service.stop()
 
-    assert service.replay(FIXTURE.spec.id) is None
+    stored = service.replay(FIXTURE.spec.id)
+    assert stored is not None
+    assert stored.scan_id == f"prebaked-{FIXTURE.spec.id}"
+    assert stored.scan_id != transient.scan_id
     assert service._fixture_of_scan == {}
+
+
+# --- surge fallbacks --------------------------------------------------------------------
+
+
+class HangingGate:
+    """Stands in for `run_gate`: every scan stays RUNNING until it is cancelled."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, bundle: Any, **kwargs: Any) -> ScanResponse:
+        self.calls.append({"bundle": bundle, **kwargs})
+        await asyncio.sleep(60)
+        raise AssertionError("a hanging scan must be cancelled at shutdown")
+
+
+@pytest.fixture
+def hanging_gate(monkeypatch: pytest.MonkeyPatch) -> HangingGate:
+    fake = HangingGate()
+    monkeypatch.setattr(scans_module, "run_gate", fake)
+    return fake
+
+
+def wait_for_active(app: Any, count: int) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if app.state.scans.active_scans == count:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"the service never reached {count} active scans")
+
+
+def test_fixture_and_custom_daily_budgets_are_split_70_30() -> None:
+    assert DAILY_FIXTURE_BUDGET == 70
+    assert DAILY_CUSTOM_BUDGET == 30
+
+
+def test_fixture_and_custom_daily_budgets_are_tracked_independently(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=1, daily_custom_budget=1))
+    with TestClient(app, client=("203.0.113.61", 40000)) as client:
+        first_fixture = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        assert first_fixture.status_code == 202
+        assert poll(client, first_fixture.json()["scan_id"])["status"] == "COMPLETED"
+        fixture_exhausted = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        first_custom = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+        assert first_custom.status_code == 202
+        assert poll(client, first_custom.json()["scan_id"])["status"] == "COMPLETED"
+        custom_exhausted = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+
+    assert fixture_exhausted.status_code == 200
+    assert fixture_exhausted.headers["x-raksa-replay"] == "true"
+    assert fixture_exhausted.json()["review_reason"] == REPLAY_NOTE
+    assert custom_exhausted.status_code == 429
+    assert custom_exhausted.headers["retry-after"]
+    assert len(gate.calls) == 2
+
+
+def test_a_prebaked_fixture_snapshot_serves_on_a_cold_start(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=0))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+
+    assert response.status_code == 200
+    assert response.headers["x-raksa-replay"] == "true"
+    assert response.headers["x-raksa-replay-of"] == f"prebaked-{FIXTURE.spec.id}"
+    body = response.json()
+    assert body["status"] == "COMPLETED"
+    assert body["verdict"] == FIXTURE.spec.expected_verdict
+    assert body["review_reason"] == REPLAY_NOTE
+    assert gate.calls == []
+
+
+def test_fixture_scans_replay_during_surge_concurrency(hanging_gate: HangingGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=1, daily_custom_budget=10))
+    with TestClient(app, client=("203.0.113.62", 40000)) as client:
+        for _ in range(3):
+            assert client.post("/api/v1/scans", json={"bundle": BUNDLE}).status_code == 202
+        wait_for_active(app, 3)
+        response = client.post(
+            "/api/v1/scans",
+            json={"fixture_id": FIXTURE.spec.id, "force_live": True},
+        )
+        calls_after = len(hanging_gate.calls)
+
+    assert response.status_code == 200
+    assert response.headers["x-raksa-replay"] == "true"
+    body = response.json()
+    assert body["verdict"] == FIXTURE.spec.expected_verdict
+    assert body["review_reason"] == REPLAY_NOTE_SURGE
+    assert "surge" in body["review_reason"].lower()
+    assert calls_after == 3
+
+
+def test_custom_scans_get_a_fast_429_with_cli_fallback_during_surge(
+    hanging_gate: HangingGate,
+) -> None:
+    app = make_app(limits=LimitsConfig(daily_custom_budget=10))
+    with TestClient(app, client=("203.0.113.63", 40000)) as client:
+        for _ in range(3):
+            assert client.post("/api/v1/scans", json={"bundle": BUNDLE}).status_code == 202
+        wait_for_active(app, 3)
+        response = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+        calls_after = len(hanging_gate.calls)
+
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) >= 1
+    body = response.json()
+    assert "surge" in body["detail"].lower()
+    assert body["fallback"]["check"].startswith("uvx raksa check")
+    assert "raksa gate" in body["fallback"]["gate"]
+    assert calls_after == 3
+
+
+def test_custom_budget_exhaustion_returns_429_with_cli_fallback(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_custom_budget=1))
+    with TestClient(app, client=("203.0.113.64", 40000)) as client:
+        first = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+        assert first.status_code == 202
+        assert poll(client, first.json()["scan_id"])["status"] == "COMPLETED"
+        second = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+
+    assert second.status_code == 429
+    assert int(second.headers["retry-after"]) >= 1
+    body = second.json()
+    assert "daily" in body["detail"].lower()
+    assert body["fallback"]["check"].startswith("uvx raksa check")
+    assert "raksa gate" in body["fallback"]["gate"]
+
+
+# --- secret guard -----------------------------------------------------------------------
+
+
+SECRET_SNIPPETS = [
+    "print('sk-fake')",
+    "print('ghp_fake')",
+    "print('github_pat_fake')",
+    "print('AIzaFake')",
+    "print('AKIAfake')",
+    "print('xoxb-fake')",
+    'print("-----BEGIN PRIVATE KEY-----")',
+]
+
+
+@pytest.mark.parametrize("snippet", SECRET_SNIPPETS)
+def test_pasted_code_with_a_secret_prefix_is_rejected_with_422(
+    gate: FakeGate, snippet: str
+) -> None:
+    app = make_app()
+    bundle = {"files": {"app.py": snippet + "\n"}, "entry_file": "app.py"}
+    with TestClient(app, client=("203.0.113.65", 40000)) as client:
+        response = client.post("/api/v1/scans", json={"bundle": bundle})
+
+    assert response.status_code == 422
+    body = response.json()
+    assert "secret" in body["detail"].lower()
+    assert snippet not in response.text
+    assert gate.calls == []
+
+
+def test_a_secret_rejection_does_not_use_the_custom_budget(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_custom_budget=1))
+    secret_bundle = {"files": {"app.py": "print('sk-fake')\n"}, "entry_file": "app.py"}
+    with TestClient(app, client=("203.0.113.66", 40000)) as client:
+        rejected = client.post("/api/v1/scans", json={"bundle": secret_bundle})
+        allowed = client.post("/api/v1/scans", json={"bundle": BUNDLE})
+
+    assert rejected.status_code == 422
+    assert allowed.status_code == 202
+    assert len(gate.calls) == 1
+
+
+def test_a_secret_is_rejected_before_an_exhausted_budget(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_custom_budget=0))
+    secret_bundle = {"files": {"app.py": "print('sk-fake')\n"}, "entry_file": "app.py"}
+    with TestClient(app, client=("203.0.113.68", 40000)) as client:
+        response = client.post("/api/v1/scans", json={"bundle": secret_bundle})
+
+    assert response.status_code == 422
+    assert gate.calls == []
+
+
+def test_benign_code_with_sk_inside_a_word_is_not_rejected(gate: FakeGate) -> None:
+    app = make_app()
+    bundle = {
+        "files": {"app.py": "MESSAGE = 'task-based risk-free disk-space'\n"},
+        "entry_file": "app.py",
+    }
+    with TestClient(app, client=("203.0.113.67", 40000)) as client:
+        response = client.post("/api/v1/scans", json={"bundle": bundle})
+
+    assert response.status_code == 202
+    assert len(gate.calls) == 1
 
 
 # --- security surface -------------------------------------------------------------------

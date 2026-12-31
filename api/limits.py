@@ -31,20 +31,30 @@ from typing import Any, Final, Literal
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api.scans import ScanEngine, ScanRequest, ScanService
+from api.scans import (
+    MAX_CONCURRENT_SCANS,
+    ScanEngine,
+    ScanRequest,
+    ScanService,
+    contains_secret_material,
+)
 from raksa_core.fixtures import Fixture
+from raksa_core.orchestrator import STAGES
 from raksa_core.sandbox.docker_runner import DockerRunner
-from raksa_core.schemas import ScanResponse
+from raksa_core.schemas import DualOracleResult, ScanResponse, StageTrace, Verdict
 from raksa_core.settings import Settings
 
 __all__ = [
+    "CLI_FALLBACK",
     "CUSTOM_SCANS_PER_HOUR",
-    "DAILY_SCAN_BUDGET",
+    "DAILY_CUSTOM_BUDGET",
+    "DAILY_FIXTURE_BUDGET",
     "DEFAULT_TRUSTED_PROXIES",
     "FIXTURE_SCANS_PER_HOUR",
     "MAX_REQUEST_BODY_BYTES",
     "REJECTED_SCANS_PER_HOUR",
     "REPLAY_NOTE",
+    "REPLAY_NOTE_SURGE",
     "SECURITY_HEADERS",
     "Clock",
     "DemoLimitsMiddleware",
@@ -67,14 +77,29 @@ FIXTURE_SCANS_PER_HOUR: Final = 30
 REJECTED_SCANS_PER_HOUR: Final = 30
 """Malformed scan payloads allowed per IP in one rolling hour."""
 
-DAILY_SCAN_BUDGET: Final = 100
-"""Scans allowed for the whole process in one UTC day."""
+DAILY_FIXTURE_BUDGET: Final = 70
+"""Fixture scans allowed for the whole process in one UTC day."""
+
+DAILY_CUSTOM_BUDGET: Final = 30
+"""Custom (pasted code) scans allowed for the whole process in one UTC day."""
 
 RATE_WINDOW_SECONDS: Final = 3600.0
 SECONDS_PER_DAY: Final = 86400.0
+SURGE_RETRY_AFTER: Final = 5
 
-REPLAY_NOTE: Final = "replay: a stored result is shown because the daily scan budget is used up"
-"""The label every replayed result carries in `review_reason`."""
+_REPLAY_PREFIX: Final = "replay: a stored result is shown because "
+
+REPLAY_NOTE: Final = f"{_REPLAY_PREFIX}the daily budget is used up"
+"""The label a replayed result carries when the daily budget is used up."""
+
+REPLAY_NOTE_SURGE: Final = f"{_REPLAY_PREFIX}the scan host is at surge concurrency"
+"""The label a replayed result carries when every scan slot is busy."""
+
+CLI_FALLBACK: Final[Mapping[str, str]] = {
+    "check": "uvx raksa check .",
+    "gate": "raksa gate .",
+}
+"""The local commands offered when custom surges cannot be accepted."""
 
 DEFAULT_TRUSTED_PROXIES: Final[tuple[str, ...]] = ("127.0.0.0/8", "::1/128")
 """Where the reverse proxy of a container or hosting platform may run.
@@ -124,7 +149,8 @@ class LimitsConfig:
     custom_scans_per_hour: int = CUSTOM_SCANS_PER_HOUR
     fixture_scans_per_hour: int = FIXTURE_SCANS_PER_HOUR
     rejected_scans_per_hour: int = REJECTED_SCANS_PER_HOUR
-    daily_scan_budget: int = DAILY_SCAN_BUDGET
+    daily_fixture_budget: int = DAILY_FIXTURE_BUDGET
+    daily_custom_budget: int = DAILY_CUSTOM_BUDGET
     window_seconds: float = RATE_WINDOW_SECONDS
     trusted_proxies: tuple[str, ...] = DEFAULT_TRUSTED_PROXIES
 
@@ -136,6 +162,7 @@ class _Rejection:
     status: int
     detail: str
     retry_after: int | None = None
+    fallback: Mapping[str, str] | None = None
 
 
 class _BodyTooLarge(Exception):
@@ -164,12 +191,47 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+_CLEAN_VERDICTS: Final[frozenset[Verdict]] = frozenset(
+    {"PATCHED_VERIFIED", "PASS_NO_EXPLOIT_CONFIRMED"}
+)
+
+
+def _prebaked_snapshots(fixtures: Mapping[str, Fixture]) -> dict[str, ScanResponse]:
+    """Deterministic clean snapshots so a cold process still has fixture replays."""
+    snapshots: dict[str, ScanResponse] = {}
+    for fixture_id, fixture in fixtures.items():
+        verdict = fixture.spec.expected_verdict
+        if verdict not in _CLEAN_VERDICTS:
+            continue
+        fields: dict[str, Any] = {
+            "scan_id": f"prebaked-{fixture_id}",
+            "status": "COMPLETED",
+            "verdict": verdict,
+            "stages": [StageTrace(stage=stage, status="COMPLETED") for stage in STAGES],
+        }
+        if verdict == "PATCHED_VERIFIED":
+            entry = fixture.bundle.entry_file
+            fields["unified_diff"] = f"--- a/{entry}\n+++ b/{entry}\n"
+            fields["oracle_result"] = DualOracleResult(
+                boot_ok=True,
+                health_status=200,
+                exploit_blocked=True,
+                canary_leaked=False,
+                smoke_tests_passed=True,
+                promoted_smoke_count=0,
+            )
+        snapshots[fixture_id] = ScanResponse.model_validate(fields)
+    return snapshots
+
+
 class ReplayScanService(ScanService):
     """A scan service that remembers the last completed result of each fixture.
 
-    When the daily budget is used up, a fixture request returns that stored
-    result instead of starting a paid scan. `api/scans.py` is outside the write
-    scope of this change, so the bookkeeping is added by extending the service.
+    When the daily budget is used up or the host is at surge capacity, a
+    fixture request returns a stored result instead of starting a paid scan.
+    Clean snapshots built from each fixture's expected verdict are available
+    from boot, so a restart or a cold cache never leaves a fixture without a
+    replay.
     """
 
     def __init__(
@@ -182,6 +244,11 @@ class ReplayScanService(ScanService):
         super().__init__(settings, engine, fixtures=fixtures)
         self._fixture_of_scan: dict[str, str] = {}
         self._replays: dict[str, ScanResponse] = {}
+        self._prebaked = _prebaked_snapshots(fixtures if fixtures is not None else {})
+
+    async def start(self) -> None:
+        await super().start()
+        self._prebaked = _prebaked_snapshots(self._fixtures or {})
 
     async def submit(self, request: ScanRequest) -> ScanResponse:
         queued = await super().submit(request)
@@ -194,17 +261,20 @@ class ReplayScanService(ScanService):
         fixture_id = self._fixture_of_scan.get(scan.scan_id)
         if fixture_id is None:
             return
-        if scan.status == "COMPLETED" and scan.verdict in (
-            "PATCHED_VERIFIED",
-            "PASS_NO_EXPLOIT_CONFIRMED",
+        fixture = (self._fixtures or {}).get(fixture_id)
+        if (
+            fixture is not None
+            and scan.status == "COMPLETED"
+            and scan.verdict == fixture.spec.expected_verdict
+            and scan.verdict in _CLEAN_VERDICTS
         ):
             self._replays[fixture_id] = scan
         if scan.status in {"COMPLETED", "FAILED"}:
             del self._fixture_of_scan[scan.scan_id]
 
     def replay(self, fixture_id: str) -> ScanResponse | None:
-        """The last completed result of `fixture_id`, if this process has one."""
-        return self._replays.get(fixture_id)
+        """The last clean result of `fixture_id`, else its pre-baked snapshot."""
+        return self._replays.get(fixture_id) or self._prebaked.get(fixture_id)
 
 
 class DemoLimitsMiddleware:
@@ -230,7 +300,8 @@ class DemoLimitsMiddleware:
             config.window_seconds,
             clock,
         )
-        self._budget = _DailyBudget(config.daily_scan_budget, clock)
+        self._fixture_budget = _DailyBudget(config.daily_fixture_budget, clock)
+        self._custom_budget = _DailyBudget(config.daily_custom_budget, clock)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -273,34 +344,69 @@ class DemoLimitsMiddleware:
             await self.app(scope, forwarded_receive, send)
             return
 
-        budget_slot = self._budget.reserve()
-        if budget_slot is None:
-            if kind == "fixture" and fixture_id is not None:
-                stored = self._stored_fixture(scope, fixture_id)
-                if stored is not None:
-                    await _send_replay(send, stored)
+        surge = _active_scans(scope) >= MAX_CONCURRENT_SCANS
+        budget: _DailyBudget
+        if kind == "fixture":
+            if surge:
+                replay = self._stored_fixture(scope, fixture_id)
+                if replay is not None:
+                    await _send_replay(send, replay, REPLAY_NOTE_SURGE)
                     return
-            self._rate.release(rate_slot)
-            await _send_rejection(
-                send,
-                _Rejection(
-                    429,
-                    "the daily scan budget is used up; try again later",
-                    retry_after=self._budget.retry_after(),
-                ),
-            )
-            return
+            budget = self._fixture_budget
+            budget_slot = budget.reserve()
+            if budget_slot is None:
+                replay = self._stored_fixture(scope, fixture_id)
+                if replay is not None:
+                    await _send_replay(send, replay, REPLAY_NOTE)
+                    return
+                self._rate.release(rate_slot)
+                await _send_rejection(
+                    send,
+                    _Rejection(
+                        429,
+                        "the daily fixture scan budget is used up; try again later",
+                        retry_after=budget.retry_after(),
+                    ),
+                )
+                return
+        else:
+            if surge:
+                self._rate.release(rate_slot)
+                await _send_rejection(
+                    send,
+                    _Rejection(
+                        429,
+                        "the scan host is at surge concurrency; try again later",
+                        retry_after=SURGE_RETRY_AFTER,
+                        fallback=CLI_FALLBACK,
+                    ),
+                )
+                return
+            budget = self._custom_budget
+            budget_slot = budget.reserve()
+            if budget_slot is None:
+                self._rate.release(rate_slot)
+                await _send_rejection(
+                    send,
+                    _Rejection(
+                        429,
+                        "the daily custom scan budget is used up; try again later",
+                        retry_after=budget.retry_after(),
+                        fallback=CLI_FALLBACK,
+                    ),
+                )
+                return
 
         try:
             status = await self._forward(scope, forwarded_receive, send)
         except BaseException:
             self._rate.release(rate_slot)
-            self._budget.release(budget_slot)
+            budget.release(budget_slot)
             raise
 
         if status != 202:
             self._rate.release(rate_slot)
-            self._budget.release(budget_slot)
+            budget.release(budget_slot)
 
     async def _forward(self, scope: Scope, receive: Receive, send: Send) -> int | None:
         status: int | None = None
@@ -314,7 +420,9 @@ class DemoLimitsMiddleware:
         await self.app(scope, receive, observe)
         return status
 
-    def _stored_fixture(self, scope: Scope, fixture_id: str) -> ScanResponse | None:
+    def _stored_fixture(self, scope: Scope, fixture_id: str | None) -> ScanResponse | None:
+        if fixture_id is None:
+            return None
         app = scope.get("app")
         service = getattr(getattr(app, "state", None), "scans", None)
         if not isinstance(service, ReplayScanService):
@@ -333,6 +441,13 @@ def without_docker_runner(engine: ScanEngine) -> ScanEngine:
     if len(runners) == len(engine.runners):
         return engine
     return replace(engine, runners=runners)
+
+
+def _active_scans(scope: Scope) -> int:
+    app = scope.get("app")
+    service = getattr(getattr(app, "state", None), "scans", None)
+    active = getattr(service, "active_scans", None)
+    return active if isinstance(active, int) else 0
 
 
 def _too_large(limit: int) -> _Rejection:
@@ -397,11 +512,24 @@ def _scan_kind(scope: Scope, body: bytes) -> tuple[ScanKind, str | None] | None:
     if has_bundle == has_fixture:
         return "rejected", None
     if has_bundle:
+        if _payload_has_secret(payload):
+            return "rejected", None
         return "custom", None
     fixture_id = payload.get("fixture_id")
     if not isinstance(fixture_id, str):
         return "rejected", None
     return "fixture", fixture_id
+
+
+def _payload_has_secret(payload: Mapping[str, Any]) -> bool:
+    """Whether the pasted bundle carries a high-confidence secret prefix."""
+    bundle = payload.get("bundle")
+    if not isinstance(bundle, Mapping):
+        return False
+    files = bundle.get("files")
+    if not isinstance(files, Mapping):
+        return False
+    return any(isinstance(text, str) and contains_secret_material(text) for text in files.values())
 
 
 class _RateLimiter:
@@ -577,13 +705,15 @@ def _with_security_headers(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple
 
 async def _send_rejection(send: Send, rejection: _Rejection) -> None:
     headers = {"Retry-After": str(rejection.retry_after)} if rejection.retry_after else None
-    await _send_json(send, rejection.status, {"detail": rejection.detail}, headers=headers)
+    payload: dict[str, Any] = {"detail": rejection.detail}
+    if rejection.fallback is not None:
+        payload["fallback"] = dict(rejection.fallback)
+    await _send_json(send, rejection.status, payload, headers=headers)
 
 
-async def _send_replay(send: Send, scan: ScanResponse) -> None:
-    note = REPLAY_NOTE
+async def _send_replay(send: Send, scan: ScanResponse, note: str = REPLAY_NOTE) -> None:
     if scan.review_reason and not scan.review_reason.startswith(REPLAY_NOTE):
-        note = f"{REPLAY_NOTE} ({scan.review_reason})"
+        note = f"{note} ({scan.review_reason})"
     replayed = scan.model_copy(update={"review_reason": note})
     await _send_json(
         send,

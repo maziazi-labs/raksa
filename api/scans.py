@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import secrets
 import shutil
 import tempfile
@@ -56,12 +57,15 @@ from raksa_core.settings import Settings
 __all__ = [
     "MAX_CONCURRENT_SCANS",
     "MAX_QUEUED_SCANS",
+    "SECRET_PREFIXES",
     "QueueFullError",
     "ScanEngine",
     "ScanRequest",
     "ScanService",
+    "SecretInBundleError",
     "UnknownFixtureError",
     "build_engine",
+    "contains_secret_material",
     "router",
 ]
 
@@ -72,6 +76,24 @@ MAX_CONCURRENT_SCANS: Final = 3
 
 MAX_QUEUED_SCANS: Final = 16
 """Scans that wait for a free slot. The next one is refused."""
+
+SECRET_PREFIXES: Final = (
+    "-----BEGIN PRIVATE KEY",
+    "github_pat_",
+    "ghp_",
+    "xoxb-",
+    "AIza",
+    "AKIA",
+    "sk-",
+)
+"""High-confidence credential prefixes that pasted code must never carry."""
+
+_SECRET_PATTERN: Final = re.compile(
+    "|".join(
+        re.escape(prefix) if prefix.startswith("-----") else rf"\b{re.escape(prefix)}"
+        for prefix in SECRET_PREFIXES
+    )
+)
 
 MAX_RETAINED_SCANS: Final = 256
 """Finished scans kept in memory. An older one is read from the ledger."""
@@ -98,8 +120,17 @@ class UnknownFixtureError(Exception):
     """The request names a fixture that does not exist."""
 
 
+class SecretInBundleError(Exception):
+    """The pasted code contains a credential-shaped secret."""
+
+
 class ServiceUnavailableError(Exception):
     """The service is not running: it never started or it is shutting down."""
+
+
+def contains_secret_material(text: str) -> bool:
+    """Best-effort: whether `text` carries a high-confidence secret prefix."""
+    return _SECRET_PATTERN.search(text) is not None
 
 
 class ScanRequest(Contract):
@@ -198,6 +229,11 @@ class ScanService:
         """Whether the service accepts scans."""
         return self._running
 
+    @property
+    def active_scans(self) -> int:
+        """The number of scans holding a concurrency slot right now."""
+        return sum(1 for task in self._tasks.values() if not task.done())
+
     async def start(self) -> None:
         """Sweep stale sandboxes, load the fixtures and begin to dispatch scans."""
         for runner in self._engine.runners:
@@ -266,6 +302,10 @@ class ScanService:
         if bundle is None:
             # `ScanRequest` makes this impossible; fail loudly if that ever changes.
             raise ValueError("the request names no target")
+        if request.bundle is not None and any(
+            contains_secret_material(text) for text in request.bundle.files.values()
+        ):
+            raise SecretInBundleError
         scan_id = secrets.token_urlsafe(32)
         queued = ScanResponse(
             scan_id=scan_id,
@@ -412,6 +452,11 @@ async def start_scan(body: ScanRequest, scans: Scans, response: Response) -> Sca
         return await scans.submit(body)
     except UnknownFixtureError:
         raise HTTPException(status_code=404, detail="unknown fixture") from None
+    except SecretInBundleError:
+        raise HTTPException(
+            status_code=422,
+            detail="the pasted code contains a credential-shaped secret; remove it before scanning",
+        ) from None
     except ServiceUnavailableError:
         raise HTTPException(status_code=503, detail="the scan service is not running") from None
     except QueueFullError:
