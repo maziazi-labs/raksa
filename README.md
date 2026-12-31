@@ -18,12 +18,15 @@ zero login, zero API key, Incognito-ready:
 | --- | ---: | ---: | ---: |
 | Vulnerable fixtures flagged (14 self-written fixtures) | 8/8 | 4/8 | 1/8 |
 | Benign fixtures flagged (false positives) | 0/6 | 1/6 | 0/6 |
-| Live full-pipeline detection (Docker, 70 runs) | 38/40 (95.0%) | — | — |
-| Live full-pipeline false positives (30 benign runs) | 0/30 (0.0%) | — | — |
-| Real unit economics (`gemini-2.5-flash`) | `~$0.00145/scan` (`$0.001453` Daytona mean) ≈ `$1.16` for 800 judging scans | — | — |
+| Live full-pipeline detection (160 vulnerable runs) | 156/160 (97.5%) | — | — |
+| Live full-pipeline false positives (120 benign runs) | 0/120 (0.0%) | — | — |
+| Live verified patches (160 vulnerable runs) | 149/160 (93.1%) | — | — |
+| Real unit economics (`gemini-2.5-flash`, 2026-12-29 run) | `~$0.00145/scan` (`$0.001453` Daytona mean) ≈ `$1.16` for 800 judging scans | — | — |
 | Test suite | `1,845+` unit tests | — | — |
 
-Benchmark numbers follow [benchmark.md](docs/public/benchmark.md) and
+The live rows add up four suites of 70 runs: Docker and Daytona, each with a
+`60s` and a `120s` timeout. Benchmark numbers follow
+[benchmark.md](docs/public/benchmark.md) and
 [sources.md](docs/public/sources.md); the 800-scan projection is in
 [self-hosting.md](docs/public/self-hosting.md). Full tables, method and limits
 are under [Measured results](#measured-results).
@@ -163,20 +166,25 @@ primary sources are recorded.
 All cold p95 values are under the two-second budget, with the slowest at
 0.230 s. Reproduce with `uv run --no-sync python tests/unit/test_flow1_speed.py`.
 
-**Flow 2 full pipeline** (70 live runs per sandbox, 14 self-written fixtures,
-5 runs each, `gemini-2.5-flash`, 2026-12-29, commit `00f63aa`):
+**Flow 2 full pipeline** (280 live runs: 14 self-written fixtures, 5 runs each
+per suite, `gemini-2.5-flash`, 2026-12-31, commit `c736424`):
 
-| Measure | Docker | Daytona |
-| --- | ---: | ---: |
-| Detection rate (vulnerable fixtures) | 38/40 (95.0%) | 34/40 (85.0%) |
-| False positives (benign fixtures) | 0/30 (0.0%) | 0/30 (0.0%) |
-| Verified patches (vulnerable fixtures) | 22/40 (55.0%) | 9/40 (22.5%) |
-| Latency p50, completed runs | 12.708 s | 14.459 s |
-| Latency p95, completed runs | 23.663 s | 25.669 s |
-| Cost per run (mean) | $0.001659 | $0.001453 |
-| Cost total (70 runs) | $0.116112 | $0.101727 |
+| Measure | Docker `60s` | Daytona `60s` | Docker `120s` | Daytona `120s` |
+| --- | ---: | ---: | ---: | ---: |
+| Detection rate (vulnerable fixtures) | 36/40 (90.0%) | 40/40 (100.0%) | 40/40 (100.0%) | 40/40 (100.0%) |
+| False positives (benign fixtures) | 0/30 (0.0%) | 0/30 (0.0%) | 0/30 (0.0%) | 0/30 (0.0%) |
+| Verified patches (vulnerable fixtures) | 32/40 (80.0%) | 39/40 (97.5%) | 39/40 (97.5%) | 39/40 (97.5%) |
+| Degraded runs | 4/70 | 0/70 | 1/70 | 0/70 |
+| Latency p50, completed runs | 6.085 s | 16.200 s | 5.751 s | 15.558 s |
+| Latency p95, completed runs | 11.263 s | 25.860 s | 13.321 s | 31.126 s |
+| Cost per run (mean) | $0.001652 | $0.001854 | $0.001756 | $0.001893 |
+| Cost total (70 runs) | $0.115636 | $0.129791 | $0.122935 | $0.132493 |
 
-**Static tools on the same 14 fixtures** (same commit `00f63aa`):
+The model provider failed in 9 of the 280 runs, all on Docker. No fallback model
+was configured, so these runs do not test failover. The earlier results are in
+[Before and after](docs/public/benchmark.md#before-and-after).
+
+**Static tools on the same 14 fixtures** (commit `00f63aa`, 2026-12-29):
 
 | Tool | Version | Vulnerable fixtures flagged | Benign fixtures flagged | Proves the exploit | Verifies a fix |
 | --- | --- | ---: | ---: | --- | --- |
