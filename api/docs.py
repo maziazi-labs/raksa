@@ -170,9 +170,7 @@ def _parse_summary(text: str) -> _Summary:
         if not _is_candidate_path(path):
             continue
         raw_groups[-1][1].append(_Link(title=title, path=path))
-    groups = tuple(
-        _Group(title=title, pages=tuple(pages)) for title, pages in raw_groups if pages
-    )
+    groups = tuple(_Group(title=title, pages=tuple(pages)) for title, pages in raw_groups if pages)
     by_path = {page.path: page.title for group in groups for page in group.pages}
     return _Summary(groups=groups, by_path=by_path)
 

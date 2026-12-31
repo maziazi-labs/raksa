@@ -109,9 +109,7 @@ class FakeGitHub:
             if self.mode == "hanging":
                 await asyncio.sleep(10)
             if self.mode == "redirect":
-                return httpx.Response(
-                    302, headers={"Location": "https://evil.example/" + path}
-                )
+                return httpx.Response(302, headers={"Location": "https://evil.example/" + path})
             if self.mode in {"404", "500"}:
                 return httpx.Response(int(self.mode))
             if self.mode == "too_large":
@@ -318,8 +316,7 @@ def test_a_page_added_to_summary_appears_in_menu_and_by_its_path() -> None:
 
         clock.advance(CACHE_SECONDS + 1)
         github.pages["SUMMARY.md"] = (
-            "# Summary\n\n## Start\n\n* [What is Raksa?](README.md)\n"
-            "* [New page](guides/new.md)\n"
+            "# Summary\n\n## Start\n\n* [What is Raksa?](README.md)\n* [New page](guides/new.md)\n"
         )
         github.pages["guides/new.md"] = (
             "---\ndescription: Fresh from GitBook.\n---\n\n# New page\n\nNew body.\n"
@@ -351,9 +348,7 @@ def test_a_page_removed_from_summary_disappears_from_menu_and_answers_404() -> N
         assert client.get("/api/v1/docs/README.md").status_code == 200
 
         clock.advance(CACHE_SECONDS + 1)
-        github.pages["SUMMARY.md"] = (
-            "# Summary\n\n## Start\n\n* [Try the demo](start/try.md)\n"
-        )
+        github.pages["SUMMARY.md"] = "# Summary\n\n## Start\n\n* [Try the demo](start/try.md)\n"
 
         menu = client.get("/api/v1/docs")
         removed = client.get("/api/v1/docs/README.md")
