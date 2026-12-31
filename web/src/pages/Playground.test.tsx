@@ -1,9 +1,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
+import type { ScanResponse } from "../api/schema";
 import { FIXTURES_URL } from "../panels/Target";
 import type { FixtureSummary } from "../panels/Target";
+import patchRejectedRaw from "../test/responses/patch-rejected.json?raw";
 import { Playground } from "./Playground";
+
+interface Recording {
+  response: ScanResponse;
+}
+
+const PATCH_REJECTED = (JSON.parse(patchRejectedRaw) as Recording).response;
 
 const FIXTURES: FixtureSummary[] = [
   {
@@ -15,7 +23,7 @@ const FIXTURES: FixtureSummary[] = [
   },
 ];
 
-const SCAN = {
+const SCAN: ScanResponse = {
   scan_id: "scan-1",
   status: "COMPLETED",
   execution_mode: "LIVE_DOCKER_SANDBOX",
@@ -31,7 +39,7 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function stubServer() {
+function stubServer(scanResponse: ScanResponse = SCAN) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -44,20 +52,20 @@ function stubServer() {
           execution_modes: { LIVE_DOCKER_SANDBOX: "Ran in a local Docker container." },
         });
       }
-      if (url === "/api/v1/scans" && init?.method === "POST") return json(SCAN);
+      if (url === "/api/v1/scans" && init?.method === "POST") return json(scanResponse);
       if (url === "/api/v1/scans/scan-1/export?format=md") {
         return new Response("PATCHED_VERIFIED\n", { status: 200 });
       }
-      if (url.startsWith("/api/v1/scans/")) return json(SCAN);
+      if (url.startsWith("/api/v1/scans/")) return json(scanResponse);
       return json({ detail: "not found" }, 404);
     }),
   );
 }
 
-async function finishScan() {
+async function finishScan(title = "Exploit proven, verified patch ready") {
   fireEvent.click(await screen.findByRole("button", { name: /Invoice IDOR/ }));
   fireEvent.click(screen.getByRole("button", { name: "Run security gate" }));
-  await screen.findByRole("heading", { name: "Exploit proven, verified patch ready" });
+  await screen.findByRole("heading", { name: title });
 }
 
 afterEach(() => {
@@ -84,4 +92,16 @@ test("opens the report from the export endpoint and returns to the result", asyn
   expect(await screen.findByText(/PATCHED_VERIFIED/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Back to the result" }));
   expect(screen.getByRole("heading", { name: "Exploit proven, verified patch ready" })).toBeTruthy();
+});
+
+test("Run again clears the result and moves focus to the input panel", async () => {
+  stubServer(PATCH_REJECTED);
+  render(<Playground />);
+  await finishScan("Exploit confirmed, patch incomplete");
+
+  fireEvent.click(screen.getByRole("button", { name: "Run again" }));
+  expect(
+    screen.getByText("No verdict yet. Pick a fixture or paste a FastAPI file to start a scan."),
+  ).toBeTruthy();
+  expect(document.activeElement?.id).toBe("target-panel");
 });
