@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.1.0](https://github.com/maziazi-labs/raksa/compare/v1.0.0...v1.1.0) (2026-12-31)
+
+
+### Features
+
+* **api:** mode B surge hardening (70/30 daily split, pre-baked snapshots, secret 422 guard) ([#293](https://github.com/maziazi-labs/raksa/issues/293)) ([b24cc73](https://github.com/maziazi-labs/raksa/commit/b24cc735d6b4d5c4ffb0404aa6db5080558547c8))
+* **api:** serve read-only docs backed by the gitbook branch ([#313](https://github.com/maziazi-labs/raksa/issues/313)) ([c1c1d6a](https://github.com/maziazi-labs/raksa/commit/c1c1d6ac5126f3121cd9bae09bbc27e99ba3e007))
+* **cli:** add --example flag for zero-clone uvx raksa check trial ([#290](https://github.com/maziazi-labs/raksa/issues/290)) ([dca2cf9](https://github.com/maziazi-labs/raksa/commit/dca2cf9c608be47268267dc28993589647370d40))
+* **core:** add the verification exchanges to the transcripts ([#312](https://github.com/maziazi-labs/raksa/issues/312)) ([fa21271](https://github.com/maziazi-labs/raksa/commit/fa21271e72d1155e20220a730adf1d95e3b4ea6c))
+* **web:** add practice guides for the CLI, MCP and GitHub Action ([#317](https://github.com/maziazi-labs/raksa/issues/317)) ([6da87c9](https://github.com/maziazi-labs/raksa/commit/6da87c9982ad5e799a977b7024e2c376b404d871))
+* **web:** add useVersion hook for install tags ([#314](https://github.com/maziazi-labs/raksa/issues/314)) ([5fd3849](https://github.com/maziazi-labs/raksa/commit/5fd38490d523282be19627063572ccf7a7346639))
+* **web:** dark design foundation, tokens, cloth and app shell ([#309](https://github.com/maziazi-labs/raksa/issues/309)) ([c0a0405](https://github.com/maziazi-labs/raksa/commit/c0a0405dbce1377c13d74aa95238fc85ec0c578c))
+* **web:** docs pages rendered from Markdown ([#319](https://github.com/maziazi-labs/raksa/issues/319)) ([5dd4c23](https://github.com/maziazi-labs/raksa/commit/5dd4c2390dc16ba785efe98e4d7e8b4419d4b377))
+* **web:** home page that explains why Raksa exists ([#316](https://github.com/maziazi-labs/raksa/issues/316)) ([5c1ff58](https://github.com/maziazi-labs/raksa/commit/5c1ff5883ac986720f431aa6c179c2b75a8610d7))
+* **web:** playground input panel, start and running states ([#318](https://github.com/maziazi-labs/raksa/issues/318)) ([3cfa0cc](https://github.com/maziazi-labs/raksa/commit/3cfa0cc973b4ca0a4a9643b8f9d739f66b7429e9))
+* **web:** playground notices, CLI card and design cleanup ([#324](https://github.com/maziazi-labs/raksa/issues/324)) ([6ee5ce7](https://github.com/maziazi-labs/raksa/commit/6ee5ce71adca5faaf70e6a3e13c1aead35a77989))
+* **web:** scan result with cloth verdict, HTTP proof, patch and trace ([#322](https://github.com/maziazi-labs/raksa/issues/322)) ([ca32ff6](https://github.com/maziazi-labs/raksa/commit/ca32ff616b5392631e2b7374c4333c05ea90a899))
+
+
+### Bug Fixes
+
+* **agents:** honor Retry-After 429 backoff and log safe LLM failure class ([#289](https://github.com/maziazi-labs/raksa/issues/289)) ([efed7a1](https://github.com/maziazi-labs/raksa/commit/efed7a145c6c93c7bb30b8e8da89c2c2d4273b9a))
+* **api:** keep the original live scan unlabeled after a replay ([#315](https://github.com/maziazi-labs/raksa/issues/315)) ([7f80c4d](https://github.com/maziazi-labs/raksa/commit/7f80c4d8e88a404cbfe5bc9ab024c90126d8cd07))
+* **api:** serve recorded scans instead of invented replay results ([#310](https://github.com/maziazi-labs/raksa/issues/310)) ([93ca925](https://github.com/maziazi-labs/raksa/commit/93ca9252a21f0e09f668c33ca92e8045cc64fd53))
+* **ci:** support fork-PR Flow 1 fallback and honest Amber badge in raksa.yml ([#291](https://github.com/maziazi-labs/raksa/issues/291)) ([a317406](https://github.com/maziazi-labs/raksa/commit/a317406e5d3d9b66a20ec99a70c10344e3e3f257))
+* **cli:** include fastapi in the gate extra ([#321](https://github.com/maziazi-labs/raksa/issues/321)) ([2c89a5b](https://github.com/maziazi-labs/raksa/commit/2c89a5b8c8cb44c0b1e0d1879c94f2d3870dc027))
+* **docker:** copy fixtures before building wheel in python stage ([#323](https://github.com/maziazi-labs/raksa/issues/323)) ([c736424](https://github.com/maziazi-labs/raksa/commit/c73642494aaae6c0ac73ec48f073cf2120ce877c))
+* **web:** show the latest daytona benchmark on the home page ([#327](https://github.com/maziazi-labs/raksa/issues/327)) ([93dd2b6](https://github.com/maziazi-labs/raksa/commit/93dd2b6df3c8accfeb333288b7da9280c6e22e27))
+
+
+### Documentation
+
+* **api:** update Mode B budget split, pre-baked replay and secret guard docs ([#304](https://github.com/maziazi-labs/raksa/issues/304)) ([7b076ad](https://github.com/maziazi-labs/raksa/commit/7b076ad138e13b4c59ee54895c029c0383072640))
+* **bench:** record 70+70 Docker and Daytona [#264](https://github.com/maziazi-labs/raksa/issues/264) results ([#325](https://github.com/maziazi-labs/raksa/issues/325)) ([d83d44f](https://github.com/maziazi-labs/raksa/commit/d83d44f53efd3ddc8df94b84b55bceef402fe422))
+* **readme:** restructure landing page with hero badges and clearer flow ([#329](https://github.com/maziazi-labs/raksa/issues/329)) ([9976719](https://github.com/maziazi-labs/raksa/commit/99767192deb09e7025b8300514e73a4ffa210300))
+* **readme:** update the live benchmark to the 280-run results ([#326](https://github.com/maziazi-labs/raksa/issues/326)) ([f83622b](https://github.com/maziazi-labs/raksa/commit/f83622bb88eb6319bfa6c7353a1100ee781537ea))
+* **security:** update P7 threat-model row for fork-PR Flow 1 fallback ([#308](https://github.com/maziazi-labs/raksa/issues/308)) ([4381bdd](https://github.com/maziazi-labs/raksa/commit/4381bddb57782ed63e7a3d8ca6993dce05ed2aa5))
+
 ## [1.0.0](https://github.com/maziazi-labs/raksa/compare/v0.9.4...v1.0.0) (2026-12-31)
 
 
