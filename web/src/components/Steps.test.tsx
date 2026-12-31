@@ -69,9 +69,11 @@ test("steps are native buttons that activate by click", () => {
   expect(screen.getByRole("heading", { level: 2, name: "Content for three" })).toBeTruthy();
 });
 
-test("hides the docs link until the route exists", () => {
+test("shows the docs link when the Docs route exists", () => {
   render(<StepHarness />);
-  expect(screen.queryByRole("link", { name: "Read the guide in Docs" })).toBeNull();
+  expect(
+    screen.getByRole("link", { name: "Read the guide in Docs" }).getAttribute("href"),
+  ).toBe("#/docs/guide");
 });
 
 function TabsHarness({ onSelect }: { onSelect?: (id: string) => void }) {
