@@ -154,6 +154,63 @@
         }
       }
     },
+    "/api/v1/docs": {
+      "get": {
+        "summary": "Get Docs Menu",
+        "operationId": "get_docs_menu_api_v1_docs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocsMenu"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/docs/{path}": {
+      "get": {
+        "summary": "Get Doc Page",
+        "operationId": "get_doc_page_api_v1_docs__path__get",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/health": {
       "get": {
         "summary": "Health",
@@ -237,6 +294,103 @@
           "message"
         ],
         "title": "BanditFinding"
+      },
+      "DocGroup": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/DocLink"
+            },
+            "type": "array",
+            "title": "Pages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "pages"
+        ],
+        "title": "DocGroup"
+      },
+      "DocLink": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "path"
+        ],
+        "title": "DocLink"
+      },
+      "DocPage": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "markdown": {
+            "type": "string",
+            "title": "Markdown"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "github",
+              "cache"
+            ],
+            "title": "Source"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fetched At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "description",
+          "markdown",
+          "source",
+          "fetched_at"
+        ],
+        "title": "DocPage"
+      },
+      "DocsMenu": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/DocGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "title": "DocsMenu"
       },
       "DualOracleResult": {
         "properties": {
