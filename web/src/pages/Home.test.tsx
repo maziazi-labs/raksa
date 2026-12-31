@@ -97,7 +97,7 @@ test("uses plain words above What you get and promises no guarantee", () => {
 test("shows the benchmark numbers from the Daytona column", () => {
   render(<Home />);
   const results = screen.getByRole("region", { name: "How well it works" });
-  for (const number of ["34 of 40", "0 of 30", "9 of 40"]) {
+  for (const number of ["40 of 40", "0 of 30", "39 of 40"]) {
     expect(within(results).getByRole("heading", { name: number })).toBeTruthy();
   }
   const text = results.textContent ?? "";
