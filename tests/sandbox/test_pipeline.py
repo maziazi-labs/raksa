@@ -18,6 +18,7 @@ import pytest
 from raksa_core.fixtures import load_fixture
 from raksa_core.llm_client import LLMCompletion
 from raksa_core.orchestrator import run_gate
+from raksa_core.redaction import CANARY_CAPTURED
 from raksa_core.sandbox.docker_runner import DockerRunner
 from raksa_core.schemas import (
     AttackPlan,
@@ -105,6 +106,16 @@ async def test_the_pipeline_verifies_a_fix_of_idor_invoice(image: str) -> None: 
     assert response.oracle_result.promoted_smoke_count == 2
     assert [trace.status for trace in response.stages] == ["COMPLETED"] * 5
     assert len(ledger.scans) == 1
+    exploits = [item for item in response.transcripts if item.phase == "exploit"]
+    replays = [item for item in response.transcripts if item.phase == "verify"]
+    assert exploits
+    assert len(replays) == len(exploits)
+    for attack, replay in zip(exploits, replays, strict=True):
+        assert replay.request == attack.request
+        assert replay.vuln_class == attack.vuln_class
+        assert replay.status == 404
+        assert CANARY_CAPTURED in attack.body
+        assert CANARY_CAPTURED not in replay.body
 
 
 async def test_the_pipeline_does_not_verify_a_patch_that_changes_nothing(
@@ -118,3 +129,7 @@ async def test_the_pipeline_does_not_verify_a_patch_that_changes_nothing(
     assert response.oracle_result is not None
     assert response.oracle_result.canary_leaked
     assert len(ledger.scans) == 1
+    replays = [item for item in response.transcripts if item.phase == "verify"]
+    assert replays
+    assert all(item.vuln_class == "idor" for item in replays)
+    assert all(CANARY_CAPTURED in item.body for item in replays)

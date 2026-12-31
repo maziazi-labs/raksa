@@ -100,6 +100,7 @@ async def verify_patch(
     redactor: Redactor,
     owner_read: OwnerRead | None = None,
     previous_session: SandboxSession | None = None,
+    attack_responses: list[ProbeResult] | None = None,
 ) -> DualOracleResult:
     """Verify `patched` in a new sandbox with new canary values.
 
@@ -108,7 +109,10 @@ async def verify_patch(
     promoted smoke requests of sandbox 1 with their responses.
     `previous_canaries` are the values of sandbox 1, which must not turn up
     in sandbox 2. `previous_session` is sandbox 1, closed here before sandbox
-    2 starts. `redactor` receives the new canary values at once.
+    2 starts. `redactor` receives the new canary values at once. When
+    `attack_responses` is given, it receives the responses of the replayed
+    exploits in the order of `exploits`; nothing is added when no request
+    was sent.
 
     Raises `ValueError` for an empty `exploits`, since a verification with
     nothing to replay proves nothing, `CrossSandboxLeakError` when a canary of
@@ -131,7 +135,15 @@ async def verify_patch(
     except SandboxBootError:
         return _failed(promoted, "the patched application did not start", boot_ok=False)
     try:
-        return await _verify(session, exploits, baseline, previous_canaries, canaries, owner_read)
+        return await _verify(
+            session,
+            exploits,
+            baseline,
+            previous_canaries,
+            canaries,
+            owner_read,
+            attack_responses,
+        )
     finally:
         with contextlib.suppress(Exception):
             await session.close()
@@ -169,6 +181,7 @@ async def _verify(
     previous: CanarySet,
     canaries: CanarySet,
     owner_read: OwnerRead | None,
+    attack_responses: list[ProbeResult] | None = None,
 ) -> DualOracleResult:
     promoted = len(baseline.promoted)
     health = await session.health()
@@ -178,6 +191,8 @@ async def _verify(
     smoke = await _probe(session, baseline.requests)
     owner = await _probe(session, [owner_read.request] if owner_read else [])
     attacks = await _probe(session, [_as_request(exploit) for exploit in exploits])
+    if attack_responses is not None:
+        attack_responses.extend(attacks)
 
     if captured_canaries([*smoke, *owner, *attacks], previous):
         raise CrossSandboxLeakError("a canary of the previous sandbox appeared in the new one")

@@ -218,6 +218,7 @@ async def _verify(
     owner_read: OwnerRead | None = None,
     redactor: Redactor | None = None,
     previous: Sandbox1 | None = None,
+    attack_responses: list[ProbeResult] | None = None,
 ) -> DualOracleResult:
     redactor = redactor or Redactor()
     previous = previous or Sandbox1(redactor)
@@ -230,6 +231,7 @@ async def _verify(
         redactor=redactor,
         owner_read=owner_read,
         previous_session=previous,
+        attack_responses=attack_responses,
     )
 
 
@@ -263,6 +265,51 @@ async def test_a_patch_that_deletes_the_seed_fails_the_owner_read() -> None:
     assert result.smoke_tests_passed
     assert result.failure_reason == "the owner can no longer read the secret that belongs to them"
     assert not patch_is_verified(result)
+
+
+async def test_the_replayed_exploits_are_collected_in_order() -> None:
+    runner = FakeRunner(vulnerable)
+    recorded: list[ProbeResult] = []
+    attacks = [_exploit("/documents/2"), _exploit("/documents/2/")]
+
+    await _verify(runner, exploits=attacks, attack_responses=recorded)
+
+    assert [response.request.path for response in recorded] == [
+        "/documents/2",
+        "/documents/2/",
+    ]
+    assert [response.status for response in recorded] == [200, 200]
+
+
+async def test_a_patch_that_does_not_boot_collects_no_replayed_exploit() -> None:
+    recorded: list[ProbeResult] = []
+
+    await _verify(
+        FakeRunner(error=SandboxBootError("the target did not start")),
+        attack_responses=recorded,
+    )
+
+    assert recorded == []
+
+
+async def test_a_health_route_that_fails_collects_no_replayed_exploit() -> None:
+    recorded: list[ProbeResult] = []
+
+    await _verify(FakeRunner(correct, health=503), attack_responses=recorded)
+
+    assert recorded == []
+
+
+async def test_a_sandbox_that_cannot_start_collects_no_replayed_exploit() -> None:
+    recorded: list[ProbeResult] = []
+
+    with pytest.raises(SandboxUnavailableError):
+        await _verify(
+            FakeRunner(error=SandboxUnavailableError("no daemon")),
+            attack_responses=recorded,
+        )
+
+    assert recorded == []
 
 
 async def test_a_patch_that_leaves_the_hole_open_leaks_the_new_canary() -> None:
