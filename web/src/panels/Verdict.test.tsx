@@ -269,6 +269,11 @@ test("opens on the proof without tabs and keeps the trace in a closed details fo
   expect(details?.textContent).toContain("Trace");
 });
 
+test("omits the Run again button when VerdictPanel has no onRunAgain callback", () => {
+  render(<VerdictPanel scan={PATCH_REJECTED} />);
+  expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
+});
+
 test("shows a stored result notice above the verdict and never replaces it", () => {
   const scan: ScanResponse = {
     ...PATCHED,
