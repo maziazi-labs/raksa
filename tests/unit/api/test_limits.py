@@ -703,6 +703,25 @@ def test_a_recording_that_fails_validation_is_not_served(
     assert gate.calls == []
 
 
+def test_a_live_replay_does_not_relabel_the_original_scan(gate: FakeGate) -> None:
+    app = make_app(limits=LimitsConfig(daily_fixture_budget=1, daily_custom_budget=0))
+    with TestClient(app, client=("203.0.113.70", 40000)) as client:
+        first = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        assert first.status_code == 202
+        scan_id = first.json()["scan_id"]
+        assert poll(client, scan_id)["status"] == "COMPLETED"
+        replay = client.post("/api/v1/scans", json={"fixture_id": FIXTURE.spec.id})
+        original = client.get(f"/api/v1/scans/{scan_id}")
+        exported = client.get(f"/api/v1/scans/{scan_id}/export", params={"format": "json"})
+
+    assert replay.status_code == 200
+    assert replay.json()["review_reason"].startswith(REPLAY_NOTE)
+    assert original.status_code == 200
+    assert original.json()["review_reason"] is None
+    assert exported.status_code == 200
+    assert "replay:" not in exported.text
+
+
 def test_fixture_scans_replay_during_surge_concurrency(hanging_gate: HangingGate) -> None:
     app = make_app(limits=LimitsConfig(daily_fixture_budget=1, daily_custom_budget=10))
     with TestClient(app, client=("203.0.113.62", 40000)) as client:
