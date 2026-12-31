@@ -288,3 +288,79 @@ def test_a_hostile_path_in_an_error_echo_is_plain(tmp_path: Path) -> None:
     assert "\x1b" not in result.stdout
     assert "\x1b" not in result.stderr
     assert "notes?[2J.txt" in result.stderr
+
+
+EXAMPLE_FIXTURES = ("idor-invoice", "sqli-search", "benign-admin-route")
+
+
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("network must not be used for a built-in example")
+
+    monkeypatch.setattr(httpx, "AsyncClient", fail)
+
+
+def test_an_example_runs_offline_outside_the_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_network(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["check", "--example", "idor-invoice"])
+
+    assert result.exit_code == 1
+    assert "feedback only, not the merge gate" in result.stdout
+    assert "Possible issues (1)" in result.stdout
+    assert "app.py:" in result.stdout
+    assert "another customer's data" in result.stdout
+
+
+@pytest.mark.parametrize("name", EXAMPLE_FIXTURES)
+def test_every_builtin_example_runs(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_network(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["check", "--example", name])
+
+    assert result.exit_code in (0, 1)
+    assert "feedback only, not the merge gate" in result.stdout
+
+
+def test_an_example_works_with_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_network(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["check", "--example", "idor-invoice", "--json"])
+
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1
+    assert payload["static_scan"]["dangerous_sinks"][0]["vuln_class"] == "idor"
+
+
+def test_an_unknown_example_lists_the_valid_names() -> None:
+    result = runner.invoke(app, ["check", "--example", "not-an-example"])
+
+    assert result.exit_code == 2
+    assert "not-an-example" in result.output
+    for name in EXAMPLE_FIXTURES:
+        assert name in result.output
+
+
+def test_an_example_cannot_be_combined_with_a_path(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text(CLEAN)
+
+    result = runner.invoke(app, ["check", "--example", "idor-invoice", str(target)])
+
+    assert result.exit_code == 2
+    assert "cannot be combined with a path" in result.output
+
+
+def test_check_needs_a_path_or_an_example() -> None:
+    result = runner.invoke(app, ["check"])
+
+    assert result.exit_code == 2

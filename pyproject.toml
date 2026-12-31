@@ -56,8 +56,23 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["raksa_core", "raksa_cli", "raksa_mcp"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"fixtures/idor-invoice" = "fixtures/idor-invoice"
+"fixtures/sqli-search" = "fixtures/sqli-search"
+"fixtures/benign-admin-route" = "fixtures/benign-admin-route"
+
 [tool.hatch.build.targets.sdist]
-include = ["/raksa_core", "/raksa_cli", "/raksa_mcp", "/README.md", "/LICENSE", "/NOTICE"]
+include = [
+  "/raksa_core",
+  "/raksa_cli",
+  "/raksa_mcp",
+  "/fixtures/idor-invoice",
+  "/fixtures/sqli-search",
+  "/fixtures/benign-admin-route",
+  "/README.md",
+  "/LICENSE",
+  "/NOTICE",
+]
 
 [tool.ruff]
 line-length = 100
