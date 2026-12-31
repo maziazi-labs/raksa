@@ -344,7 +344,7 @@ re-gates.
 
 | Control | Test |
 | --- | --- |
-| `.github/workflows/raksa.yml` declares `permissions: {}` at the top level and `contents: read` on the job; secrets are declared by name; `github-action.md` forbids `pull_request_target`; a fork PR receives no secrets and degrades to `ERROR_DEGRADED` / `LLM_PROVIDER_ERROR` | **Not tested** — there is no automated test of the workflow YAML or of GitHub's fork-secret behavior. The guarantee comes from the workflow file and GitHub's documented behavior, not from a test. |
+| `.github/workflows/raksa.yml` declares `permissions: {}` at the top level and `contents: read` on the job; secrets are declared by name; `github-action.md` forbids `pull_request_target`; a fork PR receives no secrets, so missing LLM secrets run Flow 1 (`raksa check`) by default (`on-missing-secrets: static-only`) and `on-missing-secrets: fail` exits 2 before the gate runs | `tests/unit/test_cli.py::test_missing_llm_secrets_handling`, `test_flow1_fallback_writes_the_report_and_fails_on_findings`, `test_workflow_is_fork_pr_safe` — the workflow YAML, the missing-secret handling and the Flow 1 fallback are tested; GitHub's own fork-secret behavior rests on GitHub's documented behavior, not on a test. |
 
 **Remaining risk.** A caller repository that changes the workflow to use
 `pull_request_target` would undo the secret boundary; the documentation warns
