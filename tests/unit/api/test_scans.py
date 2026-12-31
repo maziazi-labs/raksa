@@ -21,6 +21,7 @@ from api.scans import (
     ScanEngine,
     ScanRequest,
     ScanService,
+    SecretInBundleError,
     UnknownFixtureError,
 )
 from raksa_core.fixtures import load_fixture
@@ -287,6 +288,43 @@ async def test_an_unknown_fixture_is_refused(gate: FakeGate) -> None:
         await service.stop()
 
 
+async def test_active_scans_counts_only_running_scans(gate: FakeGate) -> None:
+    service, _ = await make_service()
+    try:
+        assert service.active_scans == 0
+        ids = [(await service.submit(request())).scan_id for _ in range(MAX_CONCURRENT_SCANS + 1)]
+        await settle(lambda: len(gate.started) == MAX_CONCURRENT_SCANS)
+        assert service.active_scans == MAX_CONCURRENT_SCANS
+        with pytest.raises(AttributeError):
+            service.active_scans = 0  # type: ignore[misc]
+
+        gate.release.set()
+        await settle(lambda: all(_done(service, i) for i in ids))
+        await settle(lambda: service.active_scans == 0)
+    finally:
+        gate.release.set()
+        await service.stop()
+
+
+async def test_a_bundle_with_a_secret_is_refused_before_the_gate(gate: FakeGate) -> None:
+    service, _ = await make_service()
+    secret = ScanRequest.model_validate(
+        {
+            "bundle": {
+                "files": {"app.py": "KEY = 'ghp_abcdefghijklmnopqrstuvwxyz'\n"},
+                "entry_file": "app.py",
+            }
+        }
+    )
+    try:
+        with pytest.raises(SecretInBundleError):
+            await service.submit(secret)
+        assert gate.calls == []
+        assert service.active_scans == 0
+    finally:
+        await service.stop()
+
+
 # --- progress ----------------------------------------------------------------------
 
 
@@ -447,6 +485,18 @@ def test_an_unknown_fixture_is_404(client: TestClient) -> None:
 def test_a_fixture_id_starts_a_scan(client: TestClient) -> None:
     response = client.post("/api/v1/scans", json={"fixture_id": "idor-invoice"})
     assert response.status_code == 202
+
+
+def test_post_with_a_secret_in_the_bundle_is_422_without_a_scan(client: TestClient) -> None:
+    bundle = {
+        "files": {"app.py": "print('AKIAfake')\n"},
+        "entry_file": "app.py",
+    }
+    response = client.post("/api/v1/scans", json={"bundle": bundle})
+
+    assert response.status_code == 422
+    assert "secret" in response.json()["detail"].lower()
+    assert "AKIAfake" not in response.text
 
 
 @pytest.mark.parametrize(
