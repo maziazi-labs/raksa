@@ -1,5 +1,39 @@
 # Raksa
 
+**30-Second Judge Quick Start** — live demo on Azure Container Apps in Jakarta,
+zero login, zero API key, Incognito-ready:
+<https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io>
+
+1. Click **`Invoice IDOR`** → press **Run security gate** → inspect the
+   `PATCHED_VERIFIED` unified diff and the Plain-English Impact Card.
+2. Click **`Admin route that may read every tenant`** (Benign) → confirm
+   `PASS_NO_EXPLOIT_CONFIRMED` (`0%` false positives).
+3. Click **Export Markdown / JSON** to inspect the redacted, hash-chained audit
+   report.
+
+## What We Measured
+
+| Measure | Raksa | Bandit `1.9.4` | Semgrep `1.190.0` |
+| --- | ---: | ---: | ---: |
+| Vulnerable fixtures flagged (14 self-written fixtures) | 8/8 | 4/8 | 1/8 |
+| Benign fixtures flagged (false positives) | 0/6 | 1/6 | 0/6 |
+| Live full-pipeline detection (Docker, 70 runs) | 38/40 (95.0%) | — | — |
+| Live full-pipeline false positives (30 benign runs) | 0/30 (0.0%) | — | — |
+| Real unit economics (`gemini-2.5-flash`) | `~$0.00145/scan` (`$0.001453` Daytona mean) ≈ `$1.16` for 800 judging scans | — | — |
+| Test suite | `1,845+` unit tests | — | — |
+
+Benchmark numbers follow [benchmark.md](docs/public/benchmark.md) and
+[sources.md](docs/public/sources.md); the 800-scan projection is in
+[self-hosting.md](docs/public/self-hosting.md). Full tables, method and limits
+are under [Measured results](#measured-results).
+
+## FastAPI First — Built to Expand
+
+FastAPI is the verified first vertical wedge: the gate, its oracles and its
+fixtures are proven end to end on FastAPI services before any other stack, so
+the first vertical is deep rather than wide. Stack #2 (`Flask`/`Express`/`Go`)
+is planned for `v1.2.0`.
+
 Security gate for Python FastAPI services. Raksa gives fast, read-only feedback
 while you code, then tries to exploit your service in an isolated sandbox before
 you merge. If an exploit works, it proposes a patch and verifies it in a fresh
