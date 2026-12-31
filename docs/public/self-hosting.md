@@ -308,9 +308,10 @@ The owner configures `DAYTONA_API_KEY`, `RAKSA_LLM_API_KEY`, `RAKSA_LLM_BASE_URL
 spending limit at the LLM provider. After the first deploy, build the Daytona
 snapshot for the released version with
 `uv run --env-file .env python -m raksa_core.sandbox.daytona_template`.
-Daytona runs on free credits only; the global daily budget of
-[#69](https://github.com/maziazi-labs/raksa/issues/69) (`DAILY_SCAN_BUDGET = 100`
-in `api/limits.py`) limits daily spend before the URL is shared.
+Daytona runs on free credits only; the separate daily budgets of
+[#69](https://github.com/maziazi-labs/raksa/issues/69)
+(`DAILY_FIXTURE_BUDGET = 70` and `DAILY_CUSTOM_BUDGET = 30` in `api/limits.py`)
+limit daily spend before the URL is shared.
 
 ### Judging window
 
@@ -320,15 +321,47 @@ reachable for the full eight-day window (192 hours). The URL, keep-alive
 settings, health monitor and end date are listed under
 [The public demo on Azure Container Apps](#the-public-demo-on-azure-container-apps).
 
-### Post-deploy warm-up for fixture replays
+### Fixture replays, pre-baked snapshots and surge limits
 
-`ReplayScanService` (`api/limits.py`) keeps the latest completed result of each
-fixture in memory for one API process. After every deploy or container restart,
-a fixture's replay slot is empty until that fixture has run once. Run the demo
-fixtures once after each deploy (for example `idor-invoice` expecting
-`PATCHED_VERIFIED` and `benign-admin-route` expecting
-`PASS_NO_EXPLOIT_CONFIRMED`, then confirm `GET /api/v1/scans/{id}/export?format=md`
-returns HTTP `200`):
+`ReplayScanService` (`api/limits.py`) remembers the latest clean completed
+result of each fixture in memory for one API process. At boot it also builds a
+deterministic clean snapshot per fixture from the fixture's `expected_verdict`
+(`PATCHED_VERIFIED` or `PASS_NO_EXPLOIT_CONFIRMED`), so a cold start or a
+restart serves fixture replays immediately with no warm-up scan. A completed
+scan replaces a fixture's in-memory replay only when its verdict is clean and
+matches the fixture's `expected_verdict`; `ERROR_DEGRADED`,
+`NEEDS_HUMAN_REVIEW` or any other verdict is never cached.
+
+Fixture and custom scans have separate daily budgets: `DAILY_FIXTURE_BUDGET = 70`
+and `DAILY_CUSTOM_BUDGET = 30` per UTC day across all visitors. When a bucket is
+used up:
+
+- a fixture request returns HTTP `200` with the stored or pre-baked result,
+  `X-Raksa-Replay: true`, `X-Raksa-Replay-Of: <scan_id>` (a pre-baked id is
+  `prebaked-<fixture_id>`), and
+  `review_reason = "replay: a stored result is shown because the daily budget is used up"`.
+  A fixture with no replay returns `429` with `Retry-After` until the UTC day
+  resets.
+- a custom request returns `429` with `Retry-After` (seconds until 00:00 UTC)
+  and the `fallback` commands
+  `{"check": "uvx raksa check .", "gate": "raksa gate ."}`.
+
+Surge concurrency is checked before the daily budget: when all
+`MAX_CONCURRENT_SCANS` (3) slots are busy, a clean fixture request (one with a
+stored or pre-baked replay) replays `200` immediately with the same replay
+headers and
+`review_reason = "replay: a stored result is shown because the scan host is at surge concurrency"`,
+while a custom request gets a fast `429` with `Retry-After: 5` and the same CLI
+`fallback` metadata instead of queueing.
+
+Pasted code containing a high-confidence secret prefix (`-----BEGIN PRIVATE KEY`,
+`github_pat_`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `sk-`) is rejected with HTTP
+`422` before the sandbox or LLM runs, without using the custom daily budget
+and without echoing the snippet in the response.
+
+After each deploy, run the demo fixtures once to check the live path and
+confirm `GET /api/v1/scans/{id}/export?format=md` returns HTTP `200` (the
+pre-baked replay covers cold starts before that):
 
 ```bash
 DEMO_URL="https://raksa-demo-id.prouddune-51cd9dad.indonesiacentral.azurecontainerapps.io"
@@ -340,12 +373,15 @@ for fid in idor-invoice benign-admin-route; do
 done
 ```
 
-### Worst-case cost estimate (100 scans/day for 8 days = 800 scans)
+### Worst-case cost estimate (70 fixture + 30 custom scans/day for 8 days = 800 scans)
 
-`DAILY_SCAN_BUDGET = 100` in `api/limits.py` caps live scans at 100 per UTC day
-across all visitors (800 live scans across 2027-01-01 to 2027-01-08; further
-fixture requests serve replays with zero LLM or sandbox calls, and further
-custom requests return `429`). Using the measured Daytona numbers in
+`DAILY_FIXTURE_BUDGET = 70` and `DAILY_CUSTOM_BUDGET = 30` in `api/limits.py`
+cap live scans at 100 per UTC day across all visitors in two independent
+buckets: at most 70 fixture scans and 30 custom scans per day (800 live scans
+across 2027-01-01 to 2027-01-08). Further fixture requests serve stored or
+pre-baked replays with zero LLM or sandbox calls, and further custom requests
+return `429` with `Retry-After` and the CLI fallback metadata. Using the
+measured Daytona numbers in
 [`benchmark.md`](benchmark.md) (commit `00f63aa`, 70 runs with
 `gemini-2.5-flash`):
 
