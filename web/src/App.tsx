@@ -11,8 +11,9 @@ import { Home } from "./pages/Home";
 import { Playground } from "./pages/Playground";
 import { useHashRoute, type RouteId } from "./router";
 
-function routePage(id: RouteId) {
+function routePage(id: RouteId, docPath?: string) {
   if (id === "home") return <Home />;
+  if (id === "docs") return <Docs docPath={docPath ?? ""} />;
   if (id === "cli") return <CliGuide />;
   if (id === "mcp") return <McpGuide />;
   if (id === "action") return <ActionGuide />;
@@ -54,13 +55,7 @@ export function App() {
           route.id === "home" || route.id === "docs" ? "" : "p-4 sm:p-6"
         }`}
       >
-        {route.id === "home" ? (
-          <Home />
-        ) : route.id === "docs" ? (
-          <Docs docPath={docPath} />
-        ) : (
-          <Playground />
-        )}
+        {routePage(route.id, docPath)}
       </main>
       <Footer />
     </div>

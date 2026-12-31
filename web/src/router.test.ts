@@ -6,7 +6,6 @@ test("resolves #/ to Home", () => {
   expect(resolveRoute("#/")).toEqual({
     route: { id: "home", path: "/", label: "Home" },
     known: true,
-    docPath: "",
   });
 });
 
@@ -14,7 +13,6 @@ test("resolves #/playground to Playground", () => {
   expect(resolveRoute("#/playground")).toEqual({
     route: { id: "playground", path: "/playground", label: "Playground" },
     known: true,
-    docPath: "",
   });
 });
 
@@ -64,7 +62,6 @@ test("treats an empty hash as Home", () => {
   expect(resolveRoute("")).toEqual({
     route: { id: "home", path: "/", label: "Home" },
     known: true,
-    docPath: "",
   });
 });
 
@@ -72,6 +69,5 @@ test("falls back to the start page for an unknown route", () => {
   expect(resolveRoute("#/no-such-page")).toEqual({
     route: { id: "playground", path: "/playground", label: "Playground" },
     known: false,
-    docPath: "",
   });
 });

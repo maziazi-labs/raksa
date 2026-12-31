@@ -19,8 +19,8 @@ const DOCS_ROUTE: RouteInfo = ROUTES[2];
 export interface ResolvedRoute {
   route: RouteInfo;
   known: boolean;
-  /** Docs page path without `.md`; empty for other routes and the Docs index. */
-  docPath: string;
+  /** Docs page path without `.md`, present only for Docs routes. */
+  docPath?: string;
 }
 
 export function pathFromHash(hash: string): string {
@@ -40,8 +40,8 @@ export function resolveRoute(hash: string): ResolvedRoute {
   }
   const route = ROUTES.find((item) => item.path === path);
   return route
-    ? { route, known: true, docPath: "" }
-    : { route: START_ROUTE, known: false, docPath: "" };
+    ? { route, known: true }
+    : { route: START_ROUTE, known: false };
 }
 
 export function useHashRoute(): ResolvedRoute {
