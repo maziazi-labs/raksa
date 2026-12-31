@@ -1,0 +1,106 @@
+{
+  "commit": "113f0edf9dac05224af0d997073c1d9242cdc75f",
+  "command": "uv run python scripts/record_responses.py --state no-sandbox",
+  "response": {
+    "scan_id": "zzcSfq19Uk7EhVOW1lhdqxUKDmySmrNKaalqJddTJMI",
+    "status": "COMPLETED",
+    "execution_mode": "DEGRADED_STATIC_ONLY",
+    "verdict": "ERROR_DEGRADED",
+    "degraded_reason": "SANDBOX_UNAVAILABLE",
+    "stages": [
+      {
+        "stage": "recon",
+        "status": "COMPLETED",
+        "latency_ms": 7,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": "2 routes, 1 sinks"
+      },
+      {
+        "stage": "attack",
+        "status": "FAILED",
+        "latency_ms": 0,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": "no sandbox is available"
+      },
+      {
+        "stage": "remediation",
+        "status": "SKIPPED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": "no sandbox is available"
+      },
+      {
+        "stage": "verification",
+        "status": "SKIPPED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": "no sandbox is available"
+      },
+      {
+        "stage": "ledger",
+        "status": "COMPLETED",
+        "latency_ms": null,
+        "model": null,
+        "input_tokens": null,
+        "output_tokens": null,
+        "detail": null
+      }
+    ],
+    "static_result": {
+      "endpoints": [
+        {
+          "file": "app.py",
+          "line": 46,
+          "method": "GET",
+          "path": "/invoices/{invoice_id}",
+          "handler": "get_invoice",
+          "params": [
+            "invoice_id"
+          ],
+          "auth_dependencies": [
+            "header:authorization"
+          ]
+        },
+        {
+          "file": "app.py",
+          "line": 47,
+          "method": "GET",
+          "path": "/invoices/{invoice_id}/",
+          "handler": "get_invoice",
+          "params": [
+            "invoice_id"
+          ],
+          "auth_dependencies": [
+            "header:authorization"
+          ]
+        }
+      ],
+      "dangerous_sinks": [
+        {
+          "file": "app.py",
+          "line": 50,
+          "vuln_class": "idor",
+          "call": "possible IDOR: INVOICES.get(invoice_id)",
+          "handler": "get_invoice"
+        }
+      ],
+      "bandit_findings": [],
+      "missing_deps": []
+    },
+    "impact_card": null,
+    "unified_diff": null,
+    "oracle_result": null,
+    "run_digest": "0241a2c2dab1b95c2e5e41db6e2cae52bd5eebbec7820c04fcad4a8ab4939105",
+    "transcripts": [],
+    "unresolved_sinks": [],
+    "review_reason": "no sandbox runner is available on this machine"
+  }
+}
